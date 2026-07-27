@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rigol-dg952"
+version = "0.1.0"
+description = "PyVISA driver for the Rigol DG952 function/arbitrary waveform generator"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyvisa",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-mock"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-v"
+markers = [
+    "hw: requires a physical DG952 connected",
+]

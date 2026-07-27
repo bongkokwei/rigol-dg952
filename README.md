@@ -1,0 +1,207 @@
+# rigol-dg952
+
+PyVISA driver for the **Rigol DG952** function/arbitrary waveform generator — the
+two-channel, 50 MHz member of the DG900 series. Speaks the DG900-series SCPI
+command set over USB-TMC or LAN.
+
+## Install
+
+```bash
+pip install git+https://github.com/bongkokwei/rigol-dg952.git
+```
+
+For development:
+
+```bash
+git clone https://github.com/bongkokwei/rigol-dg952.git
+cd rigol-dg952
+pip install -e ".[dev]" --break-system-packages
+```
+
+Requires Python 3.11+ and a VISA backend. On bench1 that is the NI-VISA install;
+pass `visa_library="@py"` to fall back to pyvisa-py.
+
+## Finding the instrument
+
+```python
+import pyvisa
+print(pyvisa.ResourceManager().list_resources())
+# ('USB0::0x1AB1::0x0643::DG9A2xxxxxxxx::INSTR', ...)
+```
+
+Rigol's vendor ID is `0x1AB1`. Over LAN the address looks like
+`TCPIP0::192.168.1.50::INSTR`.
+
+## Quick start
+
+```python
+from rigol_dg952 import RigolDG952
+
+with RigolDG952("USB0::0x1AB1::0x0643::DG9A2xxxxxxxx::INSTR") as dg:
+    print(dg.identify())
+
+    dg.ch1.set_load_ohm("INF")            # driving a 1 Mohm scope input
+    dg.ch1.apply_sine(frequency_hz=1e3, amplitude_vpp=2.0)
+    dg.ch1.output_on()
+
+    dg.raise_on_error()                    # surface anything the DG952 rejected
+```
+
+The connection opens on `open()` (or on entering the `with` block), never in the
+constructor.
+
+### Load impedance is the usual gotcha
+
+The DG952 assumes a 50 ohm load by default. Driving a high-impedance input
+without telling it so gives **double** the amplitude you asked for. Set
+`set_load_ohm("INF")` for scope inputs, `set_load_ohm(50)` for a matched load.
+
+### Two channels
+
+```python
+dg.ch1.apply_sine(frequency_hz=1e6, amplitude_vpp=1.0)
+dg.ch2.apply_sine(frequency_hz=1e6, amplitude_vpp=1.0, phase_deg=90.0)
+dg.ch1.align_phase()      # re-align the phase accumulators
+dg.ch1.output_on()
+dg.ch2.output_on()
+```
+
+`align_phase()` matters: after changing either channel's frequency, the relative
+phase is undefined until the accumulators are reset.
+
+### Arbitrary waveforms
+
+```python
+import numpy as np
+
+t = np.linspace(0, 1, 4096, endpoint=False)
+envelope = np.exp(-((t - 0.5) ** 2) / (2 * 0.05 ** 2))   # Gaussian pulse
+
+dg.ch1.upload_arbitrary(envelope)          # scaled to full DAC range
+dg.ch1.apply_arbitrary(frequency_hz=1e3, amplitude_vpp=1.0)
+dg.ch1.output_on()
+```
+
+Samples set the *shape* only. Vertical scale comes from the channel amplitude
+and offset, playback rate from the channel frequency. Volatile memory holds up
+to 16384 points. Pass `normalise=False` to send values through unchanged, in
+which case they must already lie within -1.0 to +1.0.
+
+### Modulation, sweep, burst
+
+```python
+# 80% AM at 100 Hz on a 1 MHz carrier
+dg.ch1.apply_sine(frequency_hz=1e6, amplitude_vpp=1.0)
+dg.ch1.configure_am(depth_pct=80.0, modulating_frequency_hz=100.0)
+dg.ch1.set_modulation(True)
+
+# 1 kHz to 100 kHz logarithmic sweep over 500 ms
+dg.ch2.configure_sweep(
+    start_frequency_hz=1e3,
+    stop_frequency_hz=1e5,
+    sweep_time_s=0.5,
+    spacing="log",
+)
+dg.ch2.set_sweep(True)
+
+# five-cycle bursts, triggered manually
+dg.ch1.configure_burst(cycles=5, trigger_source="manual")
+dg.ch1.set_burst(True)
+dg.ch1.trigger_burst()
+```
+
+`configure_*` methods set parameters but do not switch the mode on — call
+`set_modulation`, `set_sweep` or `set_burst` for that. Also available:
+`configure_fm`, `configure_pm`, `configure_fsk`.
+
+### Error handling
+
+The DG952 answers a rejected command with silence, so a bad command shows up as
+a *timeout on the next query* rather than an exception at the point of failure.
+`raise_on_error()` drains the error queue and raises `RigolDG952Error` listing
+whatever is in it — worth calling after a batch of configuration commands.
+
+```python
+dg.ch1.set_frequency_hz(500e6)   # beyond the DG952's 50 MHz ceiling
+dg.raise_on_error()              # RigolDG952Error: -222: Data out of range
+```
+
+### Escape hatch
+
+Anything not wrapped here is reachable directly:
+
+```python
+dg.write(":SOUR1:FUNC:SQU:DCYC 25")
+print(dg.query(":SOUR1:APPL?"))
+```
+
+## API summary
+
+`RigolDG952` — `open`, `close`, `identify`, `reset`, `clear_status`,
+`wait_for_complete`, `get_error`, `raise_on_error`, `channel`, `channels`,
+`all_outputs_off`, `set_beeper`, `local`, `write`, `query`, plus `ch1` / `ch2`.
+
+`Channel` — grouped by subsystem:
+
+| Group | Methods |
+|---|---|
+| One-shot | `apply_sine`, `apply_square`, `apply_ramp`, `apply_pulse`, `apply_noise`, `apply_dc`, `apply_arbitrary`, `get_applied` |
+| Waveform | `set_shape`/`get_shape`, `set_frequency_hz`/`get_frequency_hz`, `set_amplitude_vpp`/`get_amplitude_vpp`, `set_offset_v`/`get_offset_v`, `set_high_level_v`/`get_high_level_v`, `set_low_level_v`/`get_low_level_v`, `set_voltage_unit`/`get_voltage_unit`, `set_phase_deg`/`get_phase_deg`, `align_phase` |
+| Shape detail | `set_square_duty_cycle_pct`, `set_ramp_symmetry_pct`, `set_pulse_width_s`, `set_pulse_duty_cycle_pct`, `set_pulse_transition_s` (each with a getter) |
+| Output | `output_on`, `output_off`, `set_output`/`get_output`, `set_load_ohm`/`get_load_ohm`, `set_polarity`/`get_polarity`, `set_sync`/`get_sync` |
+| Arbitrary | `upload_arbitrary`, `get_arbitrary_points` |
+| Modulation | `set_modulation`/`get_modulation`, `set_modulation_type`/`get_modulation_type`, `configure_am`, `configure_fm`, `configure_pm`, `configure_fsk` |
+| Sweep | `configure_sweep`, `set_sweep`/`get_sweep`, `set_sweep_trigger_source`, `trigger_sweep` |
+| Burst | `configure_burst`, `set_burst`/`get_burst`, `trigger_burst` |
+
+Every method's docstring names the SCPI command it sends.
+
+## Tests
+
+```bash
+pytest                  # unit tests, VISA mocked out
+pytest --hw             # adds a smoke test against real hardware
+```
+
+The hardware test reads the instrument address from `DG952_RESOURCE` and skips
+if it is unset. Unit tests mock at the `pyvisa.ResourceManager` boundary and
+assert on the exact command strings, so they double as a record of what this
+driver sends.
+
+## Verifying against the programming guide
+
+This driver was written against the DG900-series SCPI command set, but **without
+access to a copy of the programming guide** — the DG952 manual was not in the lab
+Drive folder, and Rigol's download site is not reachable from the environment
+this was built in. The command strings follow DG900 conventions and the unit
+tests pin them down exactly, but they have not been checked against the official
+document or against hardware.
+
+Worth spot-checking against your copy of the guide before trusting on the bench,
+roughly in order of how much they vary between Rigol series:
+
+- `:SOURce<n>:DATA VOLATILE,<values>` — arbitrary waveform upload. Some Rigol
+  series use `:TRACe:DATA` or a `DATA:DAC` binary form instead.
+- `:SOURce<n>:APPLy:DC 1,1,<offset>` — the placeholder frequency and amplitude
+  fields.
+- `:SOURce<n>:PHASe:INITiate` — phase alignment; also appears as
+  `:PHASe:SYNChronise` on some models.
+- `:SOURce<n>:MOD:*` — the modulation tree, particularly whether depth and
+  deviation take the bare `:MOD:AM` / `:MOD:FM` form or a `[:DEPTh]` /
+  `[:DEViation]` leaf.
+- `:SOURce<n>:SWEep:HTIMe:STARt` / `:STOP` — hold-time leaf names.
+
+If any differ, the fix is a one-line change in `src/rigol_dg952/driver.py` plus
+the matching assertion in `tests/test_driver.py`.
+
+## Layout
+
+```
+src/rigol_dg952/
+├── __init__.py     public API
+├── driver.py       RigolDG952 and Channel
+└── utils.py        SCPI formatting and response parsing
+tests/
+├── conftest.py     --hw flag, mocked VISA fixtures
+└── test_driver.py
+```
