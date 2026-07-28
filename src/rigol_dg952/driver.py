@@ -126,8 +126,7 @@ class Channel:
         This command resets symmetry to 50%, so call
         :meth:`set_ramp_symmetry_pct` *after* it, not before.
 
-        ``phase_deg`` sets the continuous-mode start phase (``:SOURce<n>:PHASe``).
-        It does not reach burst output — see :meth:`configure_burst`.
+        ``phase_deg`` sets the start phase, 0 to 360 degrees on the DG952.
         """
         self._apply("RAMP", frequency_hz, amplitude_vpp, offset_v, phase_deg)
 
@@ -286,11 +285,10 @@ class Channel:
         return self._query(f"{self._src}:VOLT:UNIT?").strip()
 
     def set_phase_deg(self, phase_deg: float) -> None:
-        """Set the start phase, -360 to 360 degrees. ``[:SOURce<n>]:PHASe``.
+        """Set the start phase. ``[:SOURce<n>]:PHASe``.
 
-        This is the start phase of the continuous waveform (basic shapes and
-        Arb). Burst output starts from its own phase; see
-        :meth:`set_burst_phase_deg`.
+        The DG900 user guide gives the range as 0 to 360 degrees, and notes the
+        phase carries over when the waveform shape changes.
         """
         self._write(f"{self._src}:PHAS {format_number(phase_deg)}")
 
@@ -753,10 +751,11 @@ class Channel:
 
         Does not start the burst; call :meth:`set_burst` for that.
 
-        While burst is enabled the instrument starts each burst from
-        ``:BURSt:PHASe``, not from the start phase carried by ``:APPLy`` or
-        :meth:`set_phase_deg`, and the front panel shows the burst phase. Set
-        the phase you want here rather than relying on the carrier's phase.
+        ``phase_deg`` is only sent when given, so this method never disturbs a
+        phase set earlier by ``:APPLy`` or :meth:`set_phase_deg`. Whether the
+        DG952 implements ``:BURSt:PHASe`` separately from ``:PHASe`` is
+        unconfirmed — it is documented for the DG900 *Pro* series, but the
+        DG900 burst menu has no start-phase item. See ``scripts/probe_scpi.py``.
 
         Raises:
             ValueError: If the mode is not recognised.
@@ -777,10 +776,10 @@ class Channel:
             self._write(f"{self._src}:BURS:INT:PER {format_number(period_s)}")
 
     def set_burst_phase_deg(self, phase_deg: float) -> None:
-        """Set the burst start phase, -360 to 360 degrees. ``[:SOURce<n>]:BURSt:PHASe``.
+        """Set the burst start phase. ``[:SOURce<n>]:BURSt:PHASe``.
 
-        This is the phase each burst starts from once burst mode is on; the
-        carrier's own start phase (:meth:`set_phase_deg`) does not apply there.
+        Documented for the DG900 Pro series (-360 to 360 degrees). Not confirmed
+        on the DG952; check with ``scripts/probe_scpi.py`` before relying on it.
         """
         self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
 

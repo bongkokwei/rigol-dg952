@@ -110,24 +110,18 @@ dg.ch1.set_burst(True)
 dg.ch1.trigger_burst()
 ```
 
-#### Burst has its own start phase
+#### Burst and start phase
 
-`:SOURce<n>:PHASe` is documented as the start phase "of the waveform (basic
-waveform and Arb)"; `:SOURce<n>:BURSt:PHASe` is a separate setting, the start
-phase "of the burst waveform". With burst enabled each burst starts from the
-latter, not from the start phase given to `apply_ramp` and friends —
-so a phase passed to `apply_*` looks like it was ignored, and the front panel
-keeps showing the burst phase. Pass it to `configure_burst` instead:
+`configure_burst` only sends `:BURSt:PHASe` when you pass `phase_deg`. It used
+to send `0` unconditionally, which silently reset any phase set earlier by
+`apply_ramp` or `set_phase_deg`.
 
-```python
-dg.ch1.apply_ramp(frequency_hz=0.5, amplitude_vpp=5.0)
-dg.ch1.configure_burst(
-    cycles=1, mode="triggered", trigger_source="manual", phase_deg=180.0
-)
-```
-
-`configure_burst` leaves the burst phase alone when `phase_deg` is omitted;
-`set_burst_phase_deg` changes it on its own.
+Which phase actually governs burst output on the DG952 is **not settled**. The
+DG900 Pro programming guide documents `:SOURce<n>:BURSt:PHASe` as a separate
+setting from `:SOURce<n>:PHASe`, but the DG900 (non-Pro) user guide's burst
+chapter has no start-phase menu item at all. This repo has no non-Pro
+programming guide to check against. Run `scripts/probe_scpi.py` against the
+instrument to find out which commands it actually accepts.
 
 `configure_*` methods set parameters but do not switch the mode on — call
 `set_modulation`, `set_sweep` or `set_burst` for that. Also available:
