@@ -25,6 +25,7 @@ import pyvisa
 
 from .utils import (
     BURST_MODES,
+    BURST_TRIGGER_SOURCES,
     MODULATION_TYPES,
     SWEEP_SPACINGS,
     VOLTAGE_UNITS,
@@ -109,6 +110,9 @@ class Channel:
     ) -> None:
         """Output a square wave. ``[:SOURce<n>]:APPLy:SQUare``.
 
+        The DG952 tops out at 15 MHz for square waves, well below its 50 MHz
+        sine limit. Above that the instrument clamps to the ceiling.
+
         Duty cycle is left at its current value; set it with
         :meth:`set_square_duty_cycle_pct`.
         """
@@ -126,6 +130,9 @@ class Channel:
         This command resets symmetry to 50%, so call
         :meth:`set_ramp_symmetry_pct` *after* it, not before.
 
+        The DG952 tops out at 1.5 MHz for ramps — by far the lowest ceiling of
+        any shape. Above that the instrument clamps to the ceiling.
+
         ``phase_deg`` sets the start phase, 0 to 360 degrees on the DG952.
         """
         self._apply("RAMP", frequency_hz, amplitude_vpp, offset_v, phase_deg)
@@ -138,6 +145,8 @@ class Channel:
         phase_deg: float = 0.0,
     ) -> None:
         """Output a pulse train. ``[:SOURce<n>]:APPLy:PULSe``.
+
+        The DG952 tops out at 15 MHz for pulses.
 
         Pulse width and edge times are left at their current values; set them
         with :meth:`set_pulse_width_s` and :meth:`set_pulse_transition_s`.
@@ -309,9 +318,16 @@ class Channel:
         """Set square-wave duty cycle. ``[:SOURce<n>]:FUNCtion:SQUare:DCYCle``.
 
         Args:
-            duty_pct: Duty cycle in percent. The usable range narrows as
-                frequency rises.
+            duty_pct: Duty cycle in percent, 0.01 to 99.99. The usable range
+                narrows further as frequency rises.
+
+        Raises:
+            ValueError: If the duty cycle is outside 0.01 to 99.99 percent.
         """
+        if not 0.01 <= duty_pct <= 99.99:
+            raise ValueError(
+                f"Square duty cycle must be 0.01 to 99.99 percent, got {duty_pct!r}"
+            )
         self._write(f"{self._src}:FUNC:SQU:DCYC {format_number(duty_pct)}")
 
     def get_square_duty_cycle_pct(self) -> float:
@@ -322,9 +338,16 @@ class Channel:
         """Set ramp symmetry. ``[:SOURce<n>]:FUNCtion:RAMP:SYMMetry``.
 
         Args:
-            symmetry_pct: 0 for a falling sawtooth, 100 for a rising sawtooth,
-                50 for a triangle.
+            symmetry_pct: 0 to 100. 0 for a falling sawtooth, 100 for a rising
+                sawtooth, 50 for a triangle.
+
+        Raises:
+            ValueError: If the symmetry is outside 0 to 100 percent.
         """
+        if not 0.0 <= symmetry_pct <= 100.0:
+            raise ValueError(
+                f"Ramp symmetry must be 0 to 100 percent, got {symmetry_pct!r}"
+            )
         self._write(f"{self._src}:FUNC:RAMP:SYMM {format_number(symmetry_pct)}")
 
     def get_ramp_symmetry_pct(self) -> float:
@@ -765,13 +788,27 @@ class Channel:
             raise ValueError(
                 f"Burst mode must be one of {sorted(BURST_MODES)}, got {mode!r}"
             )
+        source = self._trigger_source(trigger_source)
+        allowed = BURST_TRIGGER_SOURCES[key]
+        if source not in allowed:
+            raise ValueError(
+                f"{key.capitalize()} burst cannot be driven by a "
+                f"{trigger_source!r} trigger; the DG900 allows "
+                f"{sorted(allowed)} for this burst type"
+            )
+
+        limit = 500_000 if source == "INT" else 1_000_000
+        if key == "triggered" and not 1 <= int(cycles) <= limit:
+            raise ValueError(
+                f"Burst count must be 1 to {limit:,} with a {source} trigger, "
+                f"got {cycles!r}"
+            )
+
         self._write(f"{self._src}:BURS:MODE {BURST_MODES[key]}")
         self._write(f"{self._src}:BURS:NCYC {int(cycles)}")
         if phase_deg is not None:
             self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
-        self._write(
-            f"{self._src}:BURS:TRIG:SOUR {self._trigger_source(trigger_source)}"
-        )
+        self._write(f"{self._src}:BURS:TRIG:SOUR {source}")
         if period_s is not None:
             self._write(f"{self._src}:BURS:INT:PER {format_number(period_s)}")
 

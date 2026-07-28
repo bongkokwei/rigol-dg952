@@ -110,6 +110,26 @@ dg.ch1.set_burst(True)
 dg.ch1.trigger_burst()
 ```
 
+#### Frequency ceilings differ by shape
+
+The 50 MHz on the box is the *sine* limit. Per the DG900 User's Guide (2-4), the
+DG952's other shapes stop much earlier:
+
+| Sine | Square | Ramp | Pulse |
+|---|---|---|---|
+| 50 MHz | 15 MHz | **1.5 MHz** | 15 MHz |
+
+Ask for more and the instrument silently clamps to the ceiling rather than
+erroring, so a ramp requested at 2 MHz comes out at 1.5 MHz.
+
+#### Burst type constrains the trigger source
+
+Table 2-3 of the User's Guide: gated burst runs from an **external** trigger
+only, and infinite burst from **external or manual** — neither can free-run on
+the internal trigger. `configure_burst` rejects the impossible combinations.
+Burst count is also capped at 500,000 on the internal trigger, against
+1,000,000 on external or manual.
+
 #### Burst and start phase
 
 `configure_burst` only sends `:BURSt:PHASe` when you pass `phase_deg`. It used

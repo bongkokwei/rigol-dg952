@@ -345,6 +345,37 @@ def test_burst_mode_validated(dg):
         dg.ch1.configure_burst(cycles=1, mode="continuous")
 
 
+def test_gated_burst_rejects_manual_trigger(dg):
+    with pytest.raises(ValueError, match="cannot be driven by"):
+        dg.ch1.configure_burst(cycles=1, mode="gated", trigger_source="manual")
+
+
+def test_infinite_burst_rejects_internal_trigger(dg):
+    with pytest.raises(ValueError, match="cannot be driven by"):
+        dg.ch1.configure_burst(cycles=1, mode="infinity", trigger_source="internal")
+
+
+def test_gated_burst_accepts_external_trigger(dg):
+    dg.ch1.configure_burst(cycles=1, mode="gated", trigger_source="external")
+    assert ":SOUR1:BURS:MODE GAT" in all_writes(dg)
+
+
+def test_burst_count_limited_by_internal_trigger(dg):
+    with pytest.raises(ValueError, match="1 to 500,000"):
+        dg.ch1.configure_burst(cycles=600_000, trigger_source="internal")
+    dg.ch1.configure_burst(cycles=600_000, trigger_source="manual")
+
+
+def test_ramp_symmetry_validated(dg):
+    with pytest.raises(ValueError, match="0 to 100 percent"):
+        dg.ch1.set_ramp_symmetry_pct(120)
+
+
+def test_square_duty_cycle_validated(dg):
+    with pytest.raises(ValueError, match="0.01 to 99.99 percent"):
+        dg.ch1.set_square_duty_cycle_pct(0)
+
+
 def test_trigger_source_validated(dg):
     with pytest.raises(ValueError, match="Trigger source must be"):
         dg.ch1.configure_burst(cycles=1, trigger_source="timer")
