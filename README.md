@@ -112,8 +112,10 @@ dg.ch1.trigger_burst()
 
 #### Burst has its own start phase
 
-With burst enabled, each burst starts from the **burst** phase
-(`:BURSt:PHASe`), not from the start phase given to `apply_ramp` and friends —
+`:SOURce<n>:PHASe` is documented as the start phase "of the waveform (basic
+waveform and Arb)"; `:SOURce<n>:BURSt:PHASe` is a separate setting, the start
+phase "of the burst waveform". With burst enabled each burst starts from the
+latter, not from the start phase given to `apply_ramp` and friends —
 so a phase passed to `apply_*` looks like it was ignored, and the front panel
 keeps showing the burst phase. Pass it to `configure_burst` instead:
 

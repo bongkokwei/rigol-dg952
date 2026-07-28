@@ -123,8 +123,11 @@ class Channel:
     ) -> None:
         """Output a ramp. ``[:SOURce<n>]:APPLy:RAMP``.
 
-        Symmetry is left at its current value; set it with
-        :meth:`set_ramp_symmetry_pct`.
+        This command resets symmetry to 50%, so call
+        :meth:`set_ramp_symmetry_pct` *after* it, not before.
+
+        ``phase_deg`` sets the continuous-mode start phase (``:SOURce<n>:PHASe``).
+        It does not reach burst output — see :meth:`configure_burst`.
         """
         self._apply("RAMP", frequency_hz, amplitude_vpp, offset_v, phase_deg)
 
@@ -283,7 +286,12 @@ class Channel:
         return self._query(f"{self._src}:VOLT:UNIT?").strip()
 
     def set_phase_deg(self, phase_deg: float) -> None:
-        """Set the start phase. ``[:SOURce<n>]:PHASe[:ADJust]``."""
+        """Set the start phase, -360 to 360 degrees. ``[:SOURce<n>]:PHASe``.
+
+        This is the start phase of the continuous waveform (basic shapes and
+        Arb). Burst output starts from its own phase; see
+        :meth:`set_burst_phase_deg`.
+        """
         self._write(f"{self._src}:PHAS {format_number(phase_deg)}")
 
     def get_phase_deg(self) -> float:
@@ -739,8 +747,8 @@ class Channel:
                 starts of consecutive bursts. Must exceed
                 ``cycles / carrier_frequency`` plus about 1 us of dead time.
                 Only applies with an internal trigger; omit to leave unchanged.
-            phase_deg: Starting phase of the burst in degrees. Omit to leave it
-                unchanged.
+            phase_deg: Starting phase of the burst, -360 to 360 degrees. Omit
+                to leave it unchanged.
             trigger_source: ``internal``, ``external`` or ``manual``.
 
         Does not start the burst; call :meth:`set_burst` for that.
@@ -769,7 +777,7 @@ class Channel:
             self._write(f"{self._src}:BURS:INT:PER {format_number(period_s)}")
 
     def set_burst_phase_deg(self, phase_deg: float) -> None:
-        """Set the burst start phase. ``[:SOURce<n>]:BURSt:PHASe``.
+        """Set the burst start phase, -360 to 360 degrees. ``[:SOURce<n>]:BURSt:PHASe``.
 
         This is the phase each burst starts from once burst mode is on; the
         carrier's own start phase (:meth:`set_phase_deg`) does not apply there.
