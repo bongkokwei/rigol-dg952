@@ -110,6 +110,23 @@ dg.ch1.set_burst(True)
 dg.ch1.trigger_burst()
 ```
 
+#### Burst has its own start phase
+
+With burst enabled, each burst starts from the **burst** phase
+(`:BURSt:PHASe`), not from the start phase given to `apply_ramp` and friends —
+so a phase passed to `apply_*` looks like it was ignored, and the front panel
+keeps showing the burst phase. Pass it to `configure_burst` instead:
+
+```python
+dg.ch1.apply_ramp(frequency_hz=0.5, amplitude_vpp=5.0)
+dg.ch1.configure_burst(
+    cycles=1, mode="triggered", trigger_source="manual", phase_deg=180.0
+)
+```
+
+`configure_burst` leaves the burst phase alone when `phase_deg` is omitted;
+`set_burst_phase_deg` changes it on its own.
+
 `configure_*` methods set parameters but do not switch the mode on — call
 `set_modulation`, `set_sweep` or `set_burst` for that. Also available:
 `configure_fm`, `configure_pm`, `configure_fsk`.
@@ -152,7 +169,7 @@ print(dg.query(":SOUR1:APPL?"))
 | Arbitrary | `upload_arbitrary`, `get_arbitrary_points` |
 | Modulation | `set_modulation`/`get_modulation`, `set_modulation_type`/`get_modulation_type`, `configure_am`, `configure_fm`, `configure_pm`, `configure_fsk` |
 | Sweep | `configure_sweep`, `set_sweep`/`get_sweep`, `set_sweep_trigger_source`, `trigger_sweep` |
-| Burst | `configure_burst`, `set_burst`/`get_burst`, `trigger_burst` |
+| Burst | `configure_burst`, `set_burst`/`get_burst`, `set_burst_phase_deg`/`get_burst_phase_deg`, `trigger_burst` |
 
 Every method's docstring names the SCPI command it sends.
 

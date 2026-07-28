@@ -313,14 +313,26 @@ def test_sweep_state_and_trigger(dg):
 
 
 def test_configure_burst_sequence(dg):
-    dg.ch1.configure_burst(cycles=5, period_s=0.01, trigger_source="manual")
+    dg.ch1.configure_burst(
+        cycles=5, period_s=0.01, phase_deg=180, trigger_source="manual"
+    )
     assert all_writes(dg) == [
         ":SOUR1:BURS:MODE TRIG",
         ":SOUR1:BURS:NCYC 5",
-        ":SOUR1:BURS:PHAS 0",
+        ":SOUR1:BURS:PHAS 180",
         ":SOUR1:BURS:TRIG:SOUR MAN",
         ":SOUR1:BURS:INT:PER 0.01",
     ]
+
+
+def test_configure_burst_leaves_phase_alone_when_not_given(dg):
+    dg.ch1.configure_burst(cycles=5)
+    assert not any("BURS:PHAS" in write for write in all_writes(dg))
+
+
+def test_set_burst_phase(dg):
+    dg.ch1.set_burst_phase_deg(180)
+    assert all_writes(dg) == [":SOUR1:BURS:PHAS 180"]
 
 
 def test_configure_burst_omits_period_when_not_given(dg):

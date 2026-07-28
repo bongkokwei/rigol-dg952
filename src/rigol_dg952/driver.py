@@ -722,7 +722,7 @@ class Channel:
         cycles: int,
         mode: str = "triggered",
         period_s: float | None = None,
-        phase_deg: float = 0.0,
+        phase_deg: float | None = None,
         trigger_source: str = "internal",
     ) -> None:
         """Configure burst output.
@@ -739,10 +739,16 @@ class Channel:
                 starts of consecutive bursts. Must exceed
                 ``cycles / carrier_frequency`` plus about 1 us of dead time.
                 Only applies with an internal trigger; omit to leave unchanged.
-            phase_deg: Starting phase of the burst in degrees.
+            phase_deg: Starting phase of the burst in degrees. Omit to leave it
+                unchanged.
             trigger_source: ``internal``, ``external`` or ``manual``.
 
         Does not start the burst; call :meth:`set_burst` for that.
+
+        While burst is enabled the instrument starts each burst from
+        ``:BURSt:PHASe``, not from the start phase carried by ``:APPLy`` or
+        :meth:`set_phase_deg`, and the front panel shows the burst phase. Set
+        the phase you want here rather than relying on the carrier's phase.
 
         Raises:
             ValueError: If the mode is not recognised.
@@ -754,12 +760,25 @@ class Channel:
             )
         self._write(f"{self._src}:BURS:MODE {BURST_MODES[key]}")
         self._write(f"{self._src}:BURS:NCYC {int(cycles)}")
-        self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
+        if phase_deg is not None:
+            self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
         self._write(
             f"{self._src}:BURS:TRIG:SOUR {self._trigger_source(trigger_source)}"
         )
         if period_s is not None:
             self._write(f"{self._src}:BURS:INT:PER {format_number(period_s)}")
+
+    def set_burst_phase_deg(self, phase_deg: float) -> None:
+        """Set the burst start phase. ``[:SOURce<n>]:BURSt:PHASe``.
+
+        This is the phase each burst starts from once burst mode is on; the
+        carrier's own start phase (:meth:`set_phase_deg`) does not apply there.
+        """
+        self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
+
+    def get_burst_phase_deg(self) -> float:
+        """Return the burst start phase in degrees. ``[:SOURce<n>]:BURSt:PHASe?``."""
+        return float(self._query(f"{self._src}:BURS:PHAS?"))
 
     def set_burst(self, enabled: bool) -> None:
         """Enable or disable burst mode. ``[:SOURce<n>]:BURSt[:STATe]``."""
