@@ -113,19 +113,33 @@ class InstrumentWorker(QObject):
             self.logged.emit("Disconnected")
             self.disconnected.emit()
 
-    @pyqtSlot()
-    def list_resources(self) -> None:
-        """Enumerate visible VISA resources for the connection bar."""
+    @pyqtSlot(str)
+    def list_resources(self, visa_library: str = "") -> None:
+        """Enumerate visible VISA resources for the connection bar.
+
+        Args:
+            visa_library: VISA backend to scan with, matching whatever the
+                connection will use. Empty selects the system NI-VISA.
+        """
+        manager = None
         try:
             import pyvisa
 
-            with pyvisa.ResourceManager() as manager:
-                self.resources_found.emit(tuple(manager.list_resources()))
+            # Not a context manager before pyvisa 1.12, and NI-VISA installs
+            # commonly ship an older one, so open and close it by hand.
+            manager = pyvisa.ResourceManager(visa_library)
+            self.resources_found.emit(tuple(manager.list_resources()))
         except Exception as exc:  # noqa: BLE001 - backend failures vary wildly
             # A missing or broken VISA backend must not take the GUI down; the
             # user can still type a resource string by hand.
             self.failed.emit("List resources", str(exc))
             self.resources_found.emit(())
+        finally:
+            if manager is not None:
+                try:
+                    manager.close()
+                except Exception:  # noqa: BLE001 - nothing useful to do here
+                    pass
 
     # -------------------------------------------------------------- commands
 
@@ -219,7 +233,7 @@ class InstrumentClient(QObject):
     _close_requested = pyqtSignal(bool)
     _execute_requested = pyqtSignal(str, object)
     _refresh_requested = pyqtSignal(bool)
-    _resources_requested = pyqtSignal()
+    _resources_requested = pyqtSignal(str)
     _polling_requested = pyqtSignal(bool)
 
     # Mirrors of the worker's signals.
@@ -281,9 +295,9 @@ class InstrumentClient(QObject):
         """Ask the worker to re-read the instrument."""
         self._refresh_requested.emit(full)
 
-    def list_resources(self) -> None:
+    def list_resources(self, visa_library: str = "") -> None:
         """Ask the worker to enumerate VISA resources."""
-        self._resources_requested.emit()
+        self._resources_requested.emit(visa_library)
 
     def set_polling(self, enabled: bool) -> None:
         """Turn background polling on or off."""

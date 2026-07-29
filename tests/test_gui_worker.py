@@ -39,6 +39,80 @@ def test_the_worker_runs_on_its_own_thread(client):
     assert client.worker.thread() is not client.thread.currentThread()
 
 
+class _OldResourceManager:
+    """A pyvisa ResourceManager from before 1.12: no context manager protocol.
+
+    NI-VISA installs commonly ship one of these, and using it in a ``with``
+    block fails with "does not support the context manager protocol".
+    """
+
+    def __init__(self, visa_library=""):
+        self.visa_library = visa_library
+        self.closed = False
+
+    def list_resources(self):
+        return ("USB0::0x1AB1::0x0643::DG9MOCK::INSTR", "ASRL8::INSTR")
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def old_pyvisa(monkeypatch):
+    """Stand in for a pyvisa whose ResourceManager is not a context manager."""
+    import types
+
+    managers = []
+
+    def make(visa_library=""):
+        manager = _OldResourceManager(visa_library)
+        managers.append(manager)
+        return manager
+
+    module = types.ModuleType("pyvisa")
+    module.ResourceManager = make
+    monkeypatch.setitem(__import__("sys").modules, "pyvisa", module)
+    return managers
+
+
+def test_scanning_works_with_a_pre_1_12_resource_manager(client, qtbot, old_pyvisa):
+    with qtbot.waitSignal(client.resources_found, timeout=TIMEOUT_MS) as blocker:
+        client.list_resources()
+    assert blocker.args[0] == (
+        "USB0::0x1AB1::0x0643::DG9MOCK::INSTR",
+        "ASRL8::INSTR",
+    )
+
+
+def test_scanning_closes_the_resource_manager(client, qtbot, old_pyvisa):
+    with qtbot.waitSignal(client.resources_found, timeout=TIMEOUT_MS):
+        client.list_resources()
+    assert [manager.closed for manager in old_pyvisa] == [True]
+
+
+def test_scanning_uses_the_requested_backend(client, qtbot, old_pyvisa):
+    with qtbot.waitSignal(client.resources_found, timeout=TIMEOUT_MS):
+        client.list_resources("@py")
+    assert old_pyvisa[0].visa_library == "@py"
+
+
+def test_a_broken_backend_reports_and_empties_the_list(client, qtbot, monkeypatch):
+    import types
+
+    def explode(visa_library=""):
+        raise OSError("Could not locate a VISA implementation")
+
+    module = types.ModuleType("pyvisa")
+    module.ResourceManager = explode
+    monkeypatch.setitem(__import__("sys").modules, "pyvisa", module)
+
+    with qtbot.waitSignal(client.failed, timeout=TIMEOUT_MS) as failure:
+        with qtbot.waitSignal(client.resources_found, timeout=TIMEOUT_MS) as found:
+            client.list_resources()
+    assert failure.args[0] == "List resources"
+    assert found.args[0] == ()
+
+
 def test_connecting_reports_the_identity(client, qtbot):
     with qtbot.waitSignal(client.connected, timeout=TIMEOUT_MS) as blocker:
         client.open("", 5.0, "", simulated=True)

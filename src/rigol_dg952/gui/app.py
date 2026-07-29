@@ -54,7 +54,7 @@ class MainWindow(QMainWindow):
         self.connection = ConnectionBar()
         self.connection.connect_requested.connect(self._on_connect_requested)
         self.connection.disconnect_requested.connect(self._on_disconnect_requested)
-        self.connection.scan_requested.connect(self.client.list_resources)
+        self.connection.scan_requested.connect(self.scan_for_resources)
 
         self.panels = {
             number: ChannelPanel(number, self.client) for number in (1, 2)
@@ -88,8 +88,13 @@ class MainWindow(QMainWindow):
 
         self._connect_client_signals()
         self._set_connected(False)
-        self.client.list_resources()
+        # The first scan is left to main(), which knows which VISA backend was
+        # asked for; scanning here would use the wrong one.
         self.resize(1180, 820)
+
+    def scan_for_resources(self) -> None:
+        """List the VISA resources visible through the selected backend."""
+        self.client.list_resources(self.visa_library)
 
     # ------------------------------------------------------------- building
 
@@ -344,11 +349,13 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.simulate:
         window.connection.simulate.setChecked(True)
         window.client.open("", arguments.timeout, "", True)
-    elif arguments.resource:
-        window.connection.resource.setCurrentText(arguments.resource)
-        window.client.open(
-            arguments.resource, arguments.timeout, arguments.visa_library, False
-        )
+    else:
+        window.scan_for_resources()
+        if arguments.resource:
+            window.connection.resource.setCurrentText(arguments.resource)
+            window.client.open(
+                arguments.resource, arguments.timeout, arguments.visa_library, False
+            )
 
     return app.exec()
 
