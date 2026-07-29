@@ -6,6 +6,7 @@ these drive :class:`SimulatedDG952` exactly as calling code would.
 
 import pytest
 
+from rigol_dg952.driver import ARB_DAC_FULL_SCALE, MAX_ARB_POINTS
 from rigol_dg952.gui.simulator import SIMULATED_IDENTITY, SimulatedDG952
 
 
@@ -128,6 +129,21 @@ def test_arbitrary_upload_counts_points(sim):
     sim.ch1.upload_arbitrary([0.0, 0.5, 1.0, 0.5, 0.0, -0.5])
     assert sim.ch1.get_arbitrary_points() == 6
     assert sim.ch2.get_arbitrary_points() == 0
+
+
+def test_arbitrary_upload_travels_as_a_dac16_block(sim):
+    """The DG952 takes waveforms only as a binary block, so the fake must too."""
+    sim.ch1.upload_arbitrary([-1.0, 0.0, 1.0], normalise=False)
+    assert ":SOUR1:DATA:DAC16 VOLATILE,END,#<3 x H>" in sim.simulator.history
+    codes = sim.simulator.last_binary
+    assert codes[0] == 0
+    assert codes[-1] == ARB_DAC_FULL_SCALE
+    assert all(0 <= code <= ARB_DAC_FULL_SCALE for code in codes)
+
+
+def test_a_full_length_waveform_uploads(sim):
+    sim.ch1.upload_arbitrary([0.0] * MAX_ARB_POINTS)
+    assert sim.ch1.get_arbitrary_points() == MAX_ARB_POINTS
 
 
 def test_reset_restores_defaults(sim):

@@ -73,17 +73,17 @@ class ArbitraryTab(ChannelTab):
         self.on_instrument = QLabel("In volatile memory: --")
         self.on_instrument.setStyleSheet("color: palette(mid);")
 
-        # Probed against firmware 00.02.06: every candidate spelling of the
-        # upload command was rejected. Better to say so here than to let the
-        # upload look like it worked.
+        # The upload itself is confirmed working on firmware 00.02.06, but the
+        # vertical scaling behind it has only been checked against the error
+        # queue, which cannot see a waveform come out at the wrong height.
         self.caveat = QLabel(
-            "Upload is known to fail on DG952 firmware 00.02.06 — the "
-            "instrument rejects the SCPI command this driver sends, and the "
-            "spelling it wants has not been found yet. Generating and "
-            "previewing work; watch the log for the instrument's reply."
+            "Uploaded as 16-bit DAC codes. If the output comes back at a "
+            "quarter of the amplitude you asked for, ARB_DAC_FULL_SCALE in "
+            "driver.py needs to be 65535 — that mapping has not been checked "
+            "on a scope."
         )
         self.caveat.setWordWrap(True)
-        self.caveat.setStyleSheet("color: #a05000;")
+        self.caveat.setStyleSheet("color: palette(mid);")
 
         source_form = QFormLayout()
         builtin_row = QWidget()

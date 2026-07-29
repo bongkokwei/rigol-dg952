@@ -6,7 +6,7 @@ import pytest
 
 from conftest import MOCK_RESOURCE, all_writes, last_write
 from rigol_dg952 import RigolDG952, RigolDG952Error
-from rigol_dg952.driver import MAX_ARB_POINTS
+from rigol_dg952.driver import ARB_DAC_FULL_SCALE, MAX_ARB_POINTS
 
 
 # ------------------------------------------------------------------ connection
@@ -194,14 +194,44 @@ def test_all_outputs_off_hits_both_channels(dg):
 # --------------------------------------------------------- arbitrary waveforms
 
 
-def test_upload_arbitrary_normalises_to_full_scale(dg):
+def last_binary(dg_instance) -> tuple[str, list[int]]:
+    """Return the header and DAC codes of the most recent binary block write."""
+    call = dg_instance._resource.write_binary_values.call_args
+    return call[0][0], list(call[0][1])
+
+
+def test_upload_arbitrary_sends_a_dac16_block(dg):
+    """The DG952 takes arbitrary waveforms as binary DAC codes, not ASCII."""
     dg.ch1.upload_arbitrary([0.0, 0.25, -0.5])
-    assert last_write(dg) == ":SOUR1:DATA VOLATILE,0,0.5,-1"
+    header, codes = last_binary(dg)
+    assert header == ":SOUR1:DATA:DAC16 VOLATILE,END,"
+    # Normalised to -1, 0.5, 0 then mapped onto 0 to full scale.
+    assert codes == [8192, 12287, 0]
+    assert dg._resource.write_binary_values.call_args[1]["datatype"] == "H"
+    assert dg._resource.write_binary_values.call_args[1]["is_big_endian"] is False
+
+
+def test_upload_arbitrary_maps_the_endpoints_onto_the_dac_range(dg):
+    dg.ch1.upload_arbitrary([-1.0, 0.0, 1.0], normalise=False)
+    assert last_binary(dg)[1] == [0, ARB_DAC_FULL_SCALE // 2 + 1, ARB_DAC_FULL_SCALE]
+
+
+def test_upload_arbitrary_never_exceeds_the_dac_range(dg):
+    dg.ch1.upload_arbitrary([-1.0, 1.0] * 8)
+    codes = last_binary(dg)[1]
+    assert min(codes) >= 0
+    assert max(codes) <= ARB_DAC_FULL_SCALE
+
+
+def test_upload_arbitrary_targets_the_right_channel(dg):
+    dg.ch2.upload_arbitrary([0.0, 1.0])
+    assert last_binary(dg)[0] == ":SOUR2:DATA:DAC16 VOLATILE,END,"
 
 
 def test_upload_arbitrary_without_normalising(dg):
     dg.ch1.upload_arbitrary([0.0, 0.25, -0.5], normalise=False)
-    assert last_write(dg) == ":SOUR1:DATA VOLATILE,0,0.25,-0.5"
+    # Passed through unscaled: 0, 0.25 and -0.5 of full scale.
+    assert last_binary(dg)[1] == [8192, 10239, 4096]
 
 
 def test_upload_arbitrary_rejects_out_of_range_when_not_normalising(dg):
@@ -221,17 +251,19 @@ def test_upload_arbitrary_rejects_oversized(dg):
 
 def test_upload_arbitrary_scales_constant_input_to_full_scale(dg):
     dg.ch1.upload_arbitrary([2.0, 2.0, 2.0])
-    assert last_write(dg) == ":SOUR1:DATA VOLATILE,1,1,1"
+    assert last_binary(dg)[1] == [ARB_DAC_FULL_SCALE] * 3
 
 
 def test_upload_arbitrary_passes_all_zeros_through(dg):
     dg.ch1.upload_arbitrary([0.0, 0.0, 0.0])
-    assert last_write(dg) == ":SOUR1:DATA VOLATILE,0,0,0"
+    # All-zero has no peak to scale by, so it stays mid-scale.
+    assert last_binary(dg)[1] == [ARB_DAC_FULL_SCALE // 2 + 1] * 3
 
 
 def test_upload_arbitrary_accepts_generator(dg):
     dg.ch1.upload_arbitrary(float(i) for i in range(3))
-    assert last_write(dg) == ":SOUR1:DATA VOLATILE,0,0.5,1"
+    # 0, 1, 2 normalised by the peak of 2 gives 0, 0.5, 1.0.
+    assert last_binary(dg)[1] == [8192, 12287, ARB_DAC_FULL_SCALE]
 
 
 # ------------------------------------------------------------------ modulation
@@ -241,6 +273,8 @@ def test_configure_am_sequence(dg):
     dg.ch1.configure_am(depth_pct=80.0, modulating_frequency_hz=100.0)
     assert all_writes(dg) == [
         ":SOUR1:MOD:TYP AM",
+        # The DG952 will not accept a depth while modulation is off.
+        ":SOUR1:MOD ON",
         ":SOUR1:MOD:AM:SOUR INT",
         ":SOUR1:MOD:AM 80",
         ":SOUR1:MOD:AM:INT:FREQ 100",
@@ -306,7 +340,9 @@ def test_sweep_state_and_trigger(dg):
     dg.ch1.set_sweep_trigger_source("manual")
     assert last_write(dg) == ":SOUR1:SWE:TRIG:SOUR MAN"
     dg.ch1.trigger_sweep()
-    assert last_write(dg) == ":SOUR1:SWE:TRIG"
+    # The DG952 rejects :SOURce<n>:SWEep:TRIGger even when armed; the trigger
+    # action lives at the top level.
+    assert last_write(dg) == ":TRIG1"
 
 
 # ----------------------------------------------------------------------- burst

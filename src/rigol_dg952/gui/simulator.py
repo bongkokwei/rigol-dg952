@@ -73,6 +73,8 @@ class SimulatedResource:
         self._state: dict[str, str] = {}
         self._errors: list[tuple[int, str]] = []
         self._arb_points: dict[int, int] = {1: 0, 2: 0}
+        #: DAC codes from the most recent binary upload.
+        self.last_binary: list[int] = []
         self._closed = False
         self.reset()
 
@@ -91,6 +93,16 @@ class SimulatedResource:
         self._closed = True
 
     # ----------------------------------------------------------------- I/O
+
+    def write_binary_values(
+        self, command: str, values, datatype: str = "H", is_big_endian: bool = False
+    ) -> None:
+        """Accept a binary block, as the DAC16 arbitrary upload sends."""
+        self.history.append(f"{command}#<{len(values)} x {datatype}>")
+        #: Kept so a test can check the DAC codes that were sent.
+        self.last_binary = list(values)
+        if ":DAC16" in command.upper():
+            self._arb_points[self._channel_of(command.upper())] = len(values)
 
     def write(self, command: str) -> None:
         """Record a command and apply it to the stored state."""

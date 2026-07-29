@@ -99,7 +99,8 @@ which case they must already lie within -1.0 to +1.0.
 # 80% AM at 100 Hz on a 1 MHz carrier
 dg.ch1.apply_sine(frequency_hz=1e6, amplitude_vpp=1.0)
 dg.ch1.configure_am(depth_pct=80.0, modulating_frequency_hz=100.0)
-dg.ch1.set_modulation(True)
+# configure_am switches modulation on itself — the DG952 will not take the
+# depth otherwise. set_modulation(False) stops it again.
 
 # 1 kHz to 100 kHz logarithmic sweep over 500 ms
 dg.ch2.configure_sweep(
@@ -148,9 +149,11 @@ too. Which one actually governs the burst start phase is still unsettled —
 accepting a command is not the same as acting on it, and that needs a scope to
 answer, not the error queue.
 
-`configure_*` methods set parameters but do not switch the mode on — call
-`set_modulation`, `set_sweep` or `set_burst` for that. Also available:
-`configure_fm`, `configure_pm`, `configure_fsk`.
+`configure_sweep` and `configure_burst` set parameters without starting the
+mode — call `set_sweep` or `set_burst` for that. The modulation ones are the
+exception: `configure_am`, `configure_fm`, `configure_pm` and `configure_fsk`
+switch modulation **on** as part of configuring, because the DG952 rejects a
+depth or deviation while modulation is off.
 
 ### Error handling
 
@@ -261,59 +264,63 @@ document or against hardware.
 
 ### What a real DG952 has confirmed
 
-Probed against `DG9A252400191`, firmware `00.02.06.00.01`:
+Probed against `DG9A252400191`, firmware `00.02.06.00.01`, over three rounds.
+Most of the driver came back clean:
 
 | Command | Verdict |
 |---|---|
 | `:OUTPut<n>:IMPedance` (and `:LOAD`) | both accepted |
 | `:SOURce<n>:FUNCtion USER` | accepted; `ARB` is rejected, so `USER` is right |
 | `:SOURce<n>:PHASe:INITiate` (and `:SYNChronise`) | both accepted |
-| `:SOURce<n>:PULSe:WIDTh`, `:PULSe:DCYCle` | accepted, with a pulse selected |
-| `:SOURce<n>:FUNCtion:SQUare:DCYCle` | accepted; without the `FUNCtion` leaf it is not |
-| `:SOURce<n>:FUNCtion:RAMP:SYMMetry` | accepted; without the `FUNCtion` leaf it is not |
-| `:SOURce<n>:BURSt:PHASe` | accepted — no longer a Pro-only guess |
+| `:SOURce<n>:PULSe:WIDTh`, `:DCYCle`, `:TRANsition:LEADing` | accepted, with a pulse selected |
+| `:SOURce<n>:FUNCtion:SQUare:DCYCle` | accepted; the `FUNCtion` leaf is required |
+| `:SOURce<n>:FUNCtion:RAMP:SYMMetry` | accepted; the `FUNCtion` leaf is required |
+| `:SOURce<n>:BURSt:PHASe` | accepted — not the Pro-only extension it was assumed to be |
 | `:SOURce<n>:BURSt:MODE INF` | accepted; `:NCYCles INF` is not |
-| `:SOURce<n>:BURSt:TRIGger:SOURce`, `:SWEep:TRIGger:SOURce` | accepted |
-| `:SOURce<n>:MOD:TYPe`, `:MOD` (writes) | accepted |
-| every readback the control panel polls | accepted, including `:MOD:TYPe?` |
-| `:SOURce<n>:PULSe:TRANsition[:LEADing]` | rejected, `-220` — unresolved |
-| `:SOURce<n>:MOD:AM <depth>` | rejected, `-220` — probed again with modulation on |
-| `:SOURce<n>:BURSt:TRIGger` | rejected, `-220` — probed again with a manual source armed |
-| `:SOURce<n>:DATA VOLATILE,…` | **rejected; no spelling tried has worked** |
-| `:SOURce<n>:DATA:POINts? VOLATILE` | **times out** |
+| `:SOURce<n>:BURSt:TRIGger` | accepted, but only with a manual source armed |
+| every readback the control panel polls | accepted |
 
-So the driver is in better shape than the first run suggested: pulse, square
-and ramp parameters are all correct, and so is every readback. Three commands
-came back `-220`, meaning the header exists but the state was wrong — AM depth
-was set with modulation switched off, and the burst trigger fired while the
-source was internal. Those are retried properly in round 3.
+Three needed the driver changed:
 
-Arbitrary waveform upload is the one confirmed defect. Six spellings have been
-rejected outright, so `upload_arbitrary` does not work on this instrument and
-the control panel's Arbitrary tab cannot upload. The right command is still
-unknown; round 3 widens the search to the binary block form and asks the
-instrument to name its own waveform subsystem.
+| Finding | Consequence |
+|---|---|
+| `:SOURce<n>:DATA VOLATILE,…` rejected in **every** ASCII form; `:SOURce<n>:DATA:DAC16 VOLATILE,END,<block>` accepted | `upload_arbitrary` now sends a binary block of 16-bit DAC codes |
+| `:SOURce<n>:SWEep:TRIGger` rejected even with a manual source armed; `:TRIGger<n>` accepted | `trigger_sweep` sends `:TRIGger<n>`. Burst is not symmetric — its own `:BURSt:TRIGger` does work |
+| Modulation parameters rejected with `-220` while modulation is off | `configure_am`/`fm`/`pm`/`fsk` now switch modulation on before writing parameters |
 
-The first run's pulse failures were an artefact: they reported `-220`, but that
-run had left the channel in `USER` shape, and pulse commands are only valid
-while a pulse is selected. Groups now carry their own setup, which is what
-turned those three into passes.
+Two things remain genuinely open:
+
+* **The DAC full-scale code.** `ARB_DAC_FULL_SCALE` is 16383, matching the
+  DG900's 14-bit vertical resolution, but the instrument accepted codes up to
+  65535 without complaint — which proves nothing, since it reports no error for
+  a code it silently masks. The error queue cannot see a waveform come out at
+  the wrong height; only a scope can. If an uploaded waveform is a quarter of
+  the amplitude it should be, that constant is why.
+* **`:SOURce<n>:DATA:POINts?` times out**, so `get_arbitrary_points` does not
+  work on this model and the panel leaves that field blank.
+
+Method note: the first run reported the pulse commands as failures. They were
+not — that run had left the channel in `USER` shape, and pulse commands are
+only valid while a pulse is selected. Probe groups now carry their own setup,
+and failures are classified by error code, since `-113`/`-110` (unknown header,
+wrong spelling) and `-220`/`-221` (header fine, wrong value or state) mean
+opposite things. Three of the four driver bugs found here were originally
+masked as the other kind.
 
 ### Still to verify
 
 Worth spot-checking against your copy of the guide before trusting on the bench,
 roughly in order of how much they vary between Rigol series:
 
-- `:SOURce<n>:DATA VOLATILE,<values>` — arbitrary waveform upload. Some Rigol
-  series use `:TRACe:DATA` or a `DATA:DAC` binary form instead.
+- **`ARB_DAC_FULL_SCALE`** — needs a scope, not the error queue. See above.
+- **Whether `:BURSt:PHASe` and `:PHASe` differ in effect** — both are accepted,
+  but which governs the burst start phase is a scope question too.
 - `:SOURce<n>:APPLy:DC 1,1,<offset>` — the placeholder frequency and amplitude
-  fields.
-- `:SOURce<n>:PHASe:INITiate` — phase alignment; also appears as
-  `:PHASe:SYNChronise` on some models.
-- `:SOURce<n>:MOD:*` — the modulation tree, particularly whether depth and
-  deviation take the bare `:MOD:AM` / `:MOD:FM` form or a `[:DEPTh]` /
-  `[:DEViation]` leaf.
-- `:SOURce<n>:SWEep:HTIMe:STARt` / `:STOP` — hold-time leaf names.
+  fields are accepted, but that they are *ignored* is assumed, not checked.
+- `:SOURce<n>:SWEep:HTIMe:STARt` / `:STOP` — hold-time leaf names, never probed.
+- `:SOURce<n>:MOD:FM`/`:PM`/`:FSKey` parameters — only the AM branch has been
+  probed. The others share its shape, so they are likely fine, and likely is
+  not verified.
 
 If any differ, the fix is a one-line change in `src/rigol_dg952/driver.py` plus
 the matching assertion in `tests/test_driver.py`.
