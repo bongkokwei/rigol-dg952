@@ -47,6 +47,24 @@ import pyvisa
 
 
 @dataclass
+class Binary:
+    """A block-transfer probe, for commands that take raw samples.
+
+    Some Rigol models accept arbitrary waveforms only as an IEEE 488.2
+    definite-length block of 16-bit DAC codes, which no amount of comma-
+    separated ASCII will reach.
+    """
+
+    header: str
+    values: list[int]
+    #: struct code for the block; 'H' is unsigned 16-bit, the usual DAC form.
+    datatype: str = "H"
+
+    def __str__(self) -> str:
+        return f"{self.header} #<{len(self.values)} x {self.datatype}>"
+
+
+@dataclass
 class Group:
     """One idea, probed through several candidate spellings."""
 
@@ -59,6 +77,10 @@ class Group:
     note: str = ""
     #: Extra commands to run afterwards, to undo anything disruptive.
     teardown: tuple[str, ...] = field(default_factory=tuple)
+
+
+#: A 16-point ramp as 16-bit DAC codes, for the block-transfer probes.
+_RAMP16 = [int(index * 65535 / 15) for index in range(16)]
 
 
 PROBES: list[Group] = [
@@ -271,6 +293,105 @@ PROBES: list[Group] = [
         setup=(":SOUR1:FUNC USER",),
         teardown=(":SOUR1:FUNC SIN",),
     ),
+    # ---------------------------------------------------------------- round 3
+    # Round 2 left three commands reporting -220: the header exists, so the
+    # value or the state was wrong. Each is retried here with the subsystem
+    # actually running, which is the difference between "wrong spelling" and
+    # "you cannot do that yet".
+    Group(
+        "AM depth, with modulation running",
+        [
+            ("driver uses", ":SOUR1:MOD:AM 50"),
+            ("with the DEPTh leaf", ":SOUR1:MOD:AM:DEPT 50"),
+            ("DG900 Pro spelling", ":SOUR1:AM:DEPT 50"),
+            ("modulating frequency", ":SOUR1:MOD:AM:INT:FREQ 100"),
+            ("modulating shape", ":SOUR1:MOD:AM:INT:FUNC SIN"),
+            ("modulation source", ":SOUR1:MOD:AM:SOUR INT"),
+        ],
+        setup=(
+            ":SOUR1:FUNC SIN",
+            ":SOUR1:FREQ 10000",
+            ":SOUR1:MOD:TYP AM",
+            ":SOUR1:MOD ON",
+        ),
+        note="round 2 probed these with modulation off and got -220",
+        teardown=(":SOUR1:MOD OFF",),
+    ),
+    Group(
+        "burst manual trigger, armed",
+        [
+            ("driver uses", ":SOUR1:BURS:TRIG"),
+            ("with the IMMediate leaf", ":SOUR1:BURS:TRIG:IMM"),
+            ("DG900 Pro spelling", ":TRIG1"),
+        ],
+        setup=(
+            ":SOUR1:FUNC SIN",
+            ":SOUR1:BURS:MODE TRIG",
+            ":SOUR1:BURS:NCYC 3",
+            ":SOUR1:BURS:TRIG:SOUR MAN",
+            ":SOUR1:BURS:STAT ON",
+        ),
+        note="round 2 triggered while the source was internal, hence -220",
+        teardown=(":SOUR1:BURS:STAT OFF", ":SOUR1:BURS:TRIG:SOUR INT"),
+    ),
+    Group(
+        "sweep manual trigger, armed",
+        [
+            ("driver uses", ":SOUR1:SWE:TRIG"),
+            ("with the IMMediate leaf", ":SOUR1:SWE:TRIG:IMM"),
+            ("DG900 Pro spelling", ":TRIG1"),
+        ],
+        setup=(
+            ":SOUR1:FUNC SIN",
+            ":SOUR1:FREQ:STAR 100",
+            ":SOUR1:FREQ:STOP 1000",
+            ":SOUR1:SWE:TIME 1",
+            ":SOUR1:SWE:TRIG:SOUR MAN",
+            ":SOUR1:SWE:STAT ON",
+        ),
+        teardown=(":SOUR1:SWE:STAT OFF", ":SOUR1:SWE:TRIG:SOUR INT"),
+    ),
+    # Every ASCII spelling of the arbitrary upload failed in round 2, so widen
+    # the net: different leaves, a longer waveform in case four points is below
+    # some minimum, and the binary block form ASCII cannot reach.
+    Group(
+        "arbitrary upload, further spellings",
+        [
+            ("VALue leaf", ":SOUR1:DATA:VAL VOLATILE,0,0.5,1,0.5"),
+            ("TRACe VALue leaf", ":SOUR1:TRAC:DATA:VAL VOLATILE,0,0.5,1,0.5"),
+            ("TRACe alone", ":SOUR1:TRAC VOLATILE,0,0.5,1,0.5"),
+            ("VOLatile spelled out", ":SOUR1:DATA:VOL 0,0.5,1,0.5"),
+            ("no VOLATILE argument", ":SOUR1:DATA 0,0.5,1,0.5"),
+            (
+                "16 points, in case 4 is too few",
+                ":SOUR1:DATA VOLATILE," + ",".join(f"{i / 15:.3f}" for i in range(16)),
+            ),
+        ],
+        setup=(":SOUR1:FUNC USER",),
+        teardown=(":SOUR1:FUNC SIN",),
+    ),
+    Group(
+        "arbitrary upload, binary block",
+        [
+            ("DAC16 under DATA", Binary(":SOUR1:DATA:DAC16 VOLATILE,END,", _RAMP16)),
+            ("DAC16 under TRACe", Binary(":SOUR1:TRAC:DATA:DAC16 VOLATILE,END,", _RAMP16)),
+            ("DAC under DATA", Binary(":SOUR1:DATA:DAC VOLATILE,", _RAMP16)),
+        ],
+        setup=(":SOUR1:FUNC USER",),
+        note="16-bit DAC codes as an IEEE 488.2 block, which ASCII cannot reach",
+        teardown=(":SOUR1:FUNC SIN",),
+    ),
+    Group(
+        "what the arbitrary subsystem is actually called",
+        [
+            ("DATA catalogue", ":SOUR1:DATA:CAT?"),
+            ("TRACe catalogue", ":SOUR1:TRAC:CAT?"),
+            ("memory catalogue", ":MMEM:CAT?"),
+            ("named arbitrary", ":SOUR1:FUNC:ARB?"),
+            ("user waveform", ":SOUR1:FUNC:USER?"),
+        ],
+        note="a catalogue query that answers reveals the tree the others are under",
+    ),
 ]
 
 #: Error codes meaning the instrument does not have the command at all.
@@ -327,11 +448,19 @@ def recover(inst) -> None:
         pass
 
 
-def probe(inst, command: str) -> tuple[bool, str]:
+def probe(inst, command: str | Binary) -> tuple[bool, str]:
     """Send one command and report whether the instrument accepted it."""
     drain_errors(inst)
     try:
-        if "?" in command:
+        if isinstance(command, Binary):
+            inst.write_binary_values(
+                command.header,
+                command.values,
+                datatype=command.datatype,
+                is_big_endian=False,
+            )
+            inst.query("*OPC?")
+        elif "?" in command:
             inst.query(command)
         else:
             inst.write(command)
@@ -387,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         for label, command in group.variants:
             ok, detail = probe(inst, command)
             mark = "OK  " if ok else "FAIL"
-            print(f"  [{mark}] {command:<48} ({label})")
+            print(f"  [{mark}] {str(command):<48} ({label})")
             if not ok:
                 print(f"         {detail}")
         run(inst, group.teardown)

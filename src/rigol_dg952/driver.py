@@ -474,6 +474,14 @@ class Channel:
 
         ``[:SOURce<n>]:DATA[:DATA] VOLATILE,<value>{,<value>}``.
 
+        .. warning::
+
+            This does not work on a DG952 running firmware 00.02.06: the
+            instrument answers ``:SOURce<n>:DATA`` with ``-110 "Command header
+            error"``. Six candidate spellings have been rejected, and the one
+            this model wants has not been found yet. See ``scripts/probe_scpi.py``
+            and the README's findings table.
+
         The samples define shape only. Vertical scale comes from the channel
         amplitude and offset, and the playback rate from the channel frequency,
         so call :meth:`apply_arbitrary` (or :meth:`set_shape` with ``"user"``)

@@ -169,14 +169,25 @@ class InstrumentWorker(QObject):
         finally:
             self.busy_changed.emit(False)
 
-    @pyqtSlot(bool)
-    def refresh(self, full: bool = False) -> None:
-        """Read the instrument now and emit a state for each channel."""
+    @pyqtSlot(bool, bool)
+    def refresh(self, full: bool = False, retry: bool = False) -> None:
+        """Read the instrument now and emit a state for each channel.
+
+        Args:
+            full: Also read the settings left out of the continuous poll.
+            retry: Ask again for queries previously found unsupported. Some are
+                only answered once their subsystem has been used --
+                ``:MOD:TYPe?`` is one -- so an explicit refresh gives them
+                another chance. Never set on the background poll, where a
+                retry would cost a VISA timeout every cycle.
+        """
         if self._generator is None:
             return
         try:
             for channel in self._generator.channels:
                 reader = self._readers[channel.number]
+                if retry:
+                    reader.unsupported.clear()
                 state, notes = reader.read(channel, full=full)
                 self.channel_read.emit(state)
                 for note in notes:
@@ -239,7 +250,7 @@ class InstrumentClient(QObject):
     _open_requested = pyqtSignal(str, float, str, bool)
     _close_requested = pyqtSignal(bool)
     _execute_requested = pyqtSignal(str, object)
-    _refresh_requested = pyqtSignal(bool)
+    _refresh_requested = pyqtSignal(bool, bool)
     _resources_requested = pyqtSignal(str)
     _polling_requested = pyqtSignal(bool)
 
@@ -298,9 +309,14 @@ class InstrumentClient(QObject):
         """Queue ``action`` for the worker thread."""
         self._execute_requested.emit(label, action)
 
-    def refresh(self, full: bool = False) -> None:
-        """Ask the worker to re-read the instrument."""
-        self._refresh_requested.emit(full)
+    def refresh(self, full: bool = False, retry: bool = False) -> None:
+        """Ask the worker to re-read the instrument.
+
+        Args:
+            full: Also read the settings left out of the continuous poll.
+            retry: Give previously unsupported queries another attempt.
+        """
+        self._refresh_requested.emit(full, retry)
 
     def list_resources(self, visa_library: str = "") -> None:
         """Ask the worker to enumerate VISA resources."""

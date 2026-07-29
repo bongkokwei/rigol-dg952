@@ -73,6 +73,18 @@ class ArbitraryTab(ChannelTab):
         self.on_instrument = QLabel("In volatile memory: --")
         self.on_instrument.setStyleSheet("color: palette(mid);")
 
+        # Probed against firmware 00.02.06: every candidate spelling of the
+        # upload command was rejected. Better to say so here than to let the
+        # upload look like it worked.
+        self.caveat = QLabel(
+            "Upload is known to fail on DG952 firmware 00.02.06 — the "
+            "instrument rejects the SCPI command this driver sends, and the "
+            "spelling it wants has not been found yet. Generating and "
+            "previewing work; watch the log for the instrument's reply."
+        )
+        self.caveat.setWordWrap(True)
+        self.caveat.setStyleSheet("color: #a05000;")
+
         source_form = QFormLayout()
         builtin_row = QWidget()
         builtin_layout = QHBoxLayout(builtin_row)
@@ -95,7 +107,9 @@ class ArbitraryTab(ChannelTab):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.addWidget(group("Source", source_widget))
         layout.addWidget(group("Preview", self.preview, self.summary))
-        layout.addWidget(group("Upload", self.normalise, buttons, self.on_instrument))
+        layout.addWidget(
+            group("Upload", self.normalise, buttons, self.on_instrument, self.caveat)
+        )
         layout.addStretch(1)
 
     # ---------------------------------------------------------------- events

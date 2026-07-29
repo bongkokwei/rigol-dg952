@@ -268,24 +268,36 @@ Probed against `DG9A252400191`, firmware `00.02.06.00.01`:
 | `:OUTPut<n>:IMPedance` (and `:LOAD`) | both accepted |
 | `:SOURce<n>:FUNCtion USER` | accepted; `ARB` is rejected, so `USER` is right |
 | `:SOURce<n>:PHASe:INITiate` (and `:SYNChronise`) | both accepted |
+| `:SOURce<n>:PULSe:WIDTh`, `:PULSe:DCYCle` | accepted, with a pulse selected |
+| `:SOURce<n>:FUNCtion:SQUare:DCYCle` | accepted; without the `FUNCtion` leaf it is not |
+| `:SOURce<n>:FUNCtion:RAMP:SYMMetry` | accepted; without the `FUNCtion` leaf it is not |
 | `:SOURce<n>:BURSt:PHASe` | accepted — no longer a Pro-only guess |
 | `:SOURce<n>:BURSt:MODE INF` | accepted; `:NCYCles INF` is not |
-| `:SOURce<n>:BURSt:TRIGger…`, `:SWEep:TRIGger…` | accepted |
-| `:SOURce<n>:MOD:TYPe`, `:MOD`, `:MOD:AM` (writes) | accepted |
-| `:SOURce<n>:MOD:TYPe?` (query) | **times out — the query form appears absent** |
-| `:SOURce<n>:DATA VOLATILE,…` | **rejected, -110 "Command header error"** |
+| `:SOURce<n>:BURSt:TRIGger:SOURce`, `:SWEep:TRIGger:SOURce` | accepted |
+| `:SOURce<n>:MOD:TYPe`, `:MOD` (writes) | accepted |
+| every readback the control panel polls | accepted, including `:MOD:TYPe?` |
+| `:SOURce<n>:PULSe:TRANsition[:LEADing]` | rejected, `-220` — unresolved |
+| `:SOURce<n>:MOD:AM <depth>` | rejected, `-220` — probed again with modulation on |
+| `:SOURce<n>:BURSt:TRIGger` | rejected, `-220` — probed again with a manual source armed |
+| `:SOURce<n>:DATA VOLATILE,…` | **rejected; no spelling tried has worked** |
 | `:SOURce<n>:DATA:POINts? VOLATILE` | **times out** |
 
-So arbitrary waveform upload does not work on this instrument, and the
-modulation *readback* does not either, though setting modulation does. The
-control panel degrades rather than breaking: a query the instrument will not
-answer is asked once, then dropped for the session with a note naming it.
+So the driver is in better shape than the first run suggested: pulse, square
+and ramp parameters are all correct, and so is every readback. Three commands
+came back `-220`, meaning the header exists but the state was wrong — AM depth
+was set with modulation switched off, and the burst trigger fired while the
+source was internal. Those are retried properly in round 3.
 
-Pulse width, duty cycle and edge times were inconclusive in the first probe
-run — they reported `-220 "Parameter error"`, but the run had left the channel
-in `USER` shape, and those commands are only valid while a pulse is selected.
-The probe now sets the shape per group, which distinguishes a wrong spelling
-(`-113`/`-110`) from a command rejected for context (`-220`/`-221`).
+Arbitrary waveform upload is the one confirmed defect. Six spellings have been
+rejected outright, so `upload_arbitrary` does not work on this instrument and
+the control panel's Arbitrary tab cannot upload. The right command is still
+unknown; round 3 widens the search to the binary block form and asks the
+instrument to name its own waveform subsystem.
+
+The first run's pulse failures were an artefact: they reported `-220`, but that
+run had left the channel in `USER` shape, and pulse commands are only valid
+while a pulse is selected. Groups now carry their own setup, which is what
+turned those three into passes.
 
 ### Still to verify
 

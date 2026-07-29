@@ -92,6 +92,15 @@ class MainWindow(QMainWindow):
         # asked for; scanning here would use the wrong one.
         self.resize(1180, 820)
 
+    def refresh_everything(self) -> None:
+        """Re-read the instrument, retrying queries it previously refused.
+
+        A query can start answering once its subsystem has been used, so an
+        explicit refresh is the right moment to try again -- unlike the
+        background poll, where each retry would cost a VISA timeout.
+        """
+        self.client.refresh(full=True, retry=True)
+
     def scan_for_resources(self) -> None:
         """List the VISA resources visible through the selected backend."""
         self.client.list_resources(self.visa_library)
@@ -112,8 +121,11 @@ class MainWindow(QMainWindow):
         self.reset_button.clicked.connect(self._on_reset)
 
         self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.setToolTip("Re-read every setting from the instrument")
-        self.refresh_button.clicked.connect(lambda: self.client.refresh(True))
+        self.refresh_button.setToolTip(
+            "Re-read every setting, including any query that was dropped "
+            "earlier for going unanswered"
+        )
+        self.refresh_button.clicked.connect(self.refresh_everything)
 
         self.polling = QCheckBox("Poll instrument")
         self.polling.setChecked(True)
@@ -145,7 +157,7 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         instrument_menu = self.menuBar().addMenu("&Instrument")
         for title, shortcut, handler in (
-            ("&Refresh", "F5", lambda: self.client.refresh(True)),
+            ("&Refresh", "F5", self.refresh_everything),
             ("All outputs &off", "Ctrl+0", self._on_all_outputs_off),
             ("&Reset", "Ctrl+R", self._on_reset),
             ("&Disconnect", "Ctrl+D", self._on_disconnect_requested),

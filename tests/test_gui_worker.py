@@ -235,6 +235,33 @@ def test_an_unsupported_query_does_not_stop_the_poll(connected_client, qtbot):
     qtbot.waitUntil(lambda: len(states) > before + 1, timeout=TIMEOUT_MS)
 
 
+def test_an_explicit_refresh_retries_a_dropped_query(connected_client, qtbot):
+    """:MOD:TYPe? only answers once modulation has been used, so retry on demand."""
+    reader = connected_client.worker._readers[1]
+    reader.unsupported.add("get_modulation_type")
+    states = []
+    connected_client.channel_read.connect(states.append)
+
+    connected_client.refresh(full=True, retry=True)
+
+    qtbot.waitUntil(
+        lambda: any(state.number == 1 and state.modulation_type for state in states),
+        timeout=TIMEOUT_MS,
+    )
+    assert reader.unsupported == set()
+
+
+def test_the_background_poll_never_retries(connected_client, qtbot):
+    """Retrying on the poll would cost a VISA timeout every cycle."""
+    reader = connected_client.worker._readers[1]
+    reader.unsupported.add("get_modulation_type")
+
+    connected_client.refresh(full=True)
+    qtbot.wait(300)
+
+    assert "get_modulation_type" in reader.unsupported
+
+
 def test_reconnecting_forgets_what_was_unsupported(connected_client, qtbot):
     """A different instrument, or a firmware update, deserves a fresh try."""
     connected_client.worker._readers[1].unsupported.add("get_modulation_type")
