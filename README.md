@@ -21,6 +21,12 @@ pip install -e ".[dev]" --break-system-packages
 Requires Python 3.11+ and a VISA backend. On bench1 that is the NI-VISA install;
 pass `visa_library="@py"` to fall back to pyvisa-py.
 
+For the graphical control panel, install the `gui` extra:
+
+```bash
+pip install -e ".[gui]" --break-system-packages   # adds PyQt6
+```
+
 ## Finding the instrument
 
 ```python
@@ -189,12 +195,56 @@ print(dg.query(":SOUR1:APPL?"))
 
 Every method's docstring names the SCPI command it sends.
 
+## Graphical control panel
+
+```bash
+rigol-dg952-gui                                      # pick the resource in the window
+rigol-dg952-gui -r USB0::0x1AB1::0x0643::DG9A2::INSTR # connect on startup
+rigol-dg952-gui --simulate                            # no hardware needed
+```
+
+Two channel panels side by side, each with tabs for waveform, modulation,
+sweep, burst and arbitrary upload. Everything it does goes through the driver
+above — the GUI contains no SCPI strings of its own, and its shape, burst-mode
+and trigger menus are generated from the same tables in `utils.py` the driver
+validates against, so the two cannot drift apart.
+
+Worth knowing:
+
+- **All instrument I/O runs on a worker thread.** PyVISA blocks, so doing it on
+  the event loop would freeze the window on every edit. Widgets queue commands
+  and the worker replies with state snapshots.
+- **It polls once a second** and merges each reading into the panel, so the
+  "Reported by instrument" box shows what the generator actually has, not what
+  you typed. Turn polling off if something else is sharing the link.
+- **Out-of-range values are flagged before you send them, and caught after.**
+  The entry turns red when a value exceeds the documented limit for the current
+  shape, and the error queue is drained after every command — the DG952 clips
+  silently, so this is the only way a rejected setting shows up.
+- **Only the parameters that apply are shown.** Duty cycle for square,
+  symmetry for ramp, width and edge time for pulse; noise and DC lose frequency
+  and phase entirely.
+- **Impossible combinations cannot be selected.** Gated burst offers only the
+  external trigger, and infinite burst cannot free-run, per Table 2-3 of the
+  User's Guide.
+- **Outputs go off when you disconnect or close the window**, and it asks first
+  if an output is still live.
+
+`--simulate` runs an in-process fake DG952 that stores state, honours the
+per-shape frequency ceiling and queues an error when it clamps. It sits at the
+VISA-resource boundary, so commands travel through the real driver code — handy
+for trying a sequence out before touching hardware.
+
 ## Tests
 
 ```bash
 pytest                  # unit tests, VISA mocked out
 pytest --hw             # adds a smoke test against real hardware
 ```
+
+The GUI tests run headless (`QT_QPA_PLATFORM=offscreen`, set in `conftest.py`)
+and drive the widgets against the simulator, so a control's effect is checked
+all the way down to the SCPI the instrument would receive.
 
 The hardware test reads the instrument address from `DG952_RESOURCE` and skips
 if it is unset. Unit tests mock at the `pyvisa.ResourceManager` boundary and
@@ -233,8 +283,20 @@ the matching assertion in `tests/test_driver.py`.
 src/rigol_dg952/
 ├── __init__.py     public API
 ├── driver.py       RigolDG952 and Channel
-└── utils.py        SCPI formatting and response parsing
+├── utils.py        SCPI formatting and response parsing
+└── gui/
+    ├── app.py        main window and entry point
+    ├── worker.py     worker thread and its GUI-thread handle
+    ├── models.py     channel state, Qt-free
+    ├── simulator.py  in-process fake DG952
+    ├── waveforms.py  arbitrary waveform generation and file loading
+    └── widgets/      connection bar, channel panel, per-feature tabs
 tests/
-├── conftest.py     --hw flag, mocked VISA fixtures
-└── test_driver.py
+├── conftest.py            --hw flag, mocked VISA fixtures, headless Qt
+├── test_driver.py
+├── test_simulator.py      the fake instrument, driven through the driver
+├── test_gui_models.py     state reads
+├── test_gui_waveforms.py  sample generation and file parsing
+├── test_gui_widgets.py    controls, against the simulator
+└── test_gui_worker.py     threading, and the assembled window
 ```
