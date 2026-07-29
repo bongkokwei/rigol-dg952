@@ -142,12 +142,11 @@ Burst count is also capped at 500,000 on the internal trigger, against
 to send `0` unconditionally, which silently reset any phase set earlier by
 `apply_ramp` or `set_phase_deg`.
 
-Which phase actually governs burst output on the DG952 is **not settled**. The
-DG900 Pro programming guide documents `:SOURce<n>:BURSt:PHASe` as a separate
-setting from `:SOURce<n>:PHASe`, but the DG900 (non-Pro) user guide's burst
-chapter has no start-phase menu item at all. This repo has no non-Pro
-programming guide to check against. Run `scripts/probe_scpi.py` against the
-instrument to find out which commands it actually accepts.
+A DG952 on firmware 00.02.06 **accepts** `:SOURce<n>:BURSt:PHASe`, so it is not
+the DG900 Pro extension it was once assumed to be. It accepts `:SOURce<n>:PHASe`
+too. Which one actually governs the burst start phase is still unsettled —
+accepting a command is not the same as acting on it, and that needs a scope to
+answer, not the error queue.
 
 `configure_*` methods set parameters but do not switch the mode on — call
 `set_modulation`, `set_sweep` or `set_burst` for that. Also available:
@@ -259,6 +258,36 @@ Drive folder, and Rigol's download site is not reachable from the environment
 this was built in. The command strings follow DG900 conventions and the unit
 tests pin them down exactly, but they have not been checked against the official
 document or against hardware.
+
+### What a real DG952 has confirmed
+
+Probed against `DG9A252400191`, firmware `00.02.06.00.01`:
+
+| Command | Verdict |
+|---|---|
+| `:OUTPut<n>:IMPedance` (and `:LOAD`) | both accepted |
+| `:SOURce<n>:FUNCtion USER` | accepted; `ARB` is rejected, so `USER` is right |
+| `:SOURce<n>:PHASe:INITiate` (and `:SYNChronise`) | both accepted |
+| `:SOURce<n>:BURSt:PHASe` | accepted — no longer a Pro-only guess |
+| `:SOURce<n>:BURSt:MODE INF` | accepted; `:NCYCles INF` is not |
+| `:SOURce<n>:BURSt:TRIGger…`, `:SWEep:TRIGger…` | accepted |
+| `:SOURce<n>:MOD:TYPe`, `:MOD`, `:MOD:AM` (writes) | accepted |
+| `:SOURce<n>:MOD:TYPe?` (query) | **times out — the query form appears absent** |
+| `:SOURce<n>:DATA VOLATILE,…` | **rejected, -110 "Command header error"** |
+| `:SOURce<n>:DATA:POINts? VOLATILE` | **times out** |
+
+So arbitrary waveform upload does not work on this instrument, and the
+modulation *readback* does not either, though setting modulation does. The
+control panel degrades rather than breaking: a query the instrument will not
+answer is asked once, then dropped for the session with a note naming it.
+
+Pulse width, duty cycle and edge times were inconclusive in the first probe
+run — they reported `-220 "Parameter error"`, but the run had left the channel
+in `USER` shape, and those commands are only valid while a pulse is selected.
+The probe now sets the shape per group, which distinguishes a wrong spelling
+(`-113`/`-110`) from a command rejected for context (`-220`/`-221`).
+
+### Still to verify
 
 Worth spot-checking against your copy of the guide before trusting on the bench,
 roughly in order of how much they vary between Rigol series:

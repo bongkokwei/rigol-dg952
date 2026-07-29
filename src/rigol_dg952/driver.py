@@ -775,10 +775,11 @@ class Channel:
         Does not start the burst; call :meth:`set_burst` for that.
 
         ``phase_deg`` is only sent when given, so this method never disturbs a
-        phase set earlier by ``:APPLy`` or :meth:`set_phase_deg`. Whether the
-        DG952 implements ``:BURSt:PHASe`` separately from ``:PHASe`` is
-        unconfirmed — it is documented for the DG900 *Pro* series, but the
-        DG900 burst menu has no start-phase item. See ``scripts/probe_scpi.py``.
+        phase set earlier by ``:APPLy`` or :meth:`set_phase_deg`. A DG952
+        running firmware 00.02.06 accepts ``:BURSt:PHASe``, so it is not the
+        DG900 *Pro* extension it was once thought to be; whether it is distinct
+        from ``:PHASe`` in effect, rather than merely accepted, has not been
+        measured on a scope.
 
         Raises:
             ValueError: If the mode is not recognised.
@@ -815,8 +816,9 @@ class Channel:
     def set_burst_phase_deg(self, phase_deg: float) -> None:
         """Set the burst start phase. ``[:SOURce<n>]:BURSt:PHASe``.
 
-        Documented for the DG900 Pro series (-360 to 360 degrees). Not confirmed
-        on the DG952; check with ``scripts/probe_scpi.py`` before relying on it.
+        Accepted by a DG952 on firmware 00.02.06 (range -360 to 360 degrees per
+        the DG900 Pro guide). Accepted is not the same as effective: whether the
+        burst actually starts at this phase has not been checked on a scope.
         """
         self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
 
