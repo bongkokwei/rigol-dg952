@@ -1,8 +1,13 @@
 """Pytest configuration: the ``--hw`` flag and the mocked-VISA fixture."""
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+# The GUI tests need a Qt platform plugin that works without a display. Set
+# before any Qt import so it is in place when pytest-qt builds the QApplication.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from rigol_dg952 import RigolDG952
 

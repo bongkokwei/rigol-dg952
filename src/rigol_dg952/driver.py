@@ -44,6 +44,17 @@ RIGOL_VENDOR_ID = "0x1AB1"
 #: Largest arbitrary waveform the DG952 will accept into volatile memory.
 MAX_ARB_POINTS = 16384
 
+#: DAC code the DG952 maps to the positive amplitude peak; 0 maps to the
+#: negative peak and half of this to the centre.
+#:
+#: The DG900 series has 14-bit vertical resolution, so 16383 is full scale. A
+#: DG952 on firmware 00.02.06 also accepts codes up to 65535 without complaint,
+#: which is not proof either way — the instrument reports no error for a code it
+#: silently masks. This has not been checked on a scope. If an uploaded waveform
+#: comes out at a quarter of the amplitude it should have, this constant is the
+#: reason and 65535 is the answer.
+ARB_DAC_FULL_SCALE = 16383
+
 
 class RigolDG952Error(RuntimeError):
     """Raised when the generator reports an error or cannot be reached."""
@@ -472,7 +483,18 @@ class Channel:
     ) -> None:
         """Load an arbitrary waveform into volatile memory.
 
-        ``[:SOURce<n>]:DATA[:DATA] VOLATILE,<value>{,<value>}``.
+        ``[:SOURce<n>]:DATA:DAC16 VOLATILE,END,<block>``, where the block is an
+        IEEE 488.2 definite-length block of little-endian unsigned 16-bit DAC
+        codes.
+
+        The DG952 takes arbitrary waveforms in this binary form only: every
+        ASCII spelling probed against firmware 00.02.06 was rejected, including
+        the ``:DATA VOLATILE,<value>,...`` form this driver used to send. See
+        ``scripts/probe_scpi.py``.
+
+        Samples are mapped onto DAC codes so -1.0 becomes 0 and +1.0 becomes
+        :data:`ARB_DAC_FULL_SCALE`. Whether that constant is right has not been
+        confirmed on a scope; see its documentation.
 
         The samples define shape only. Vertical scale comes from the channel
         amplitude and offset, and the playback rate from the channel frequency,
@@ -510,8 +532,20 @@ class Channel:
                     f"offender {out_of_range[0]!r}"
                 )
 
-        payload = ",".join(format_number(sample) for sample in data)
-        self._write(f"{self._src}:DATA VOLATILE,{payload}")
+        # -1.0 to +1.0 onto 0 to full scale, clamped so a sample sitting exactly
+        # on +1.0 cannot round past the top code.
+        codes = [
+            min(
+                ARB_DAC_FULL_SCALE,
+                max(0, round((sample + 1.0) / 2.0 * ARB_DAC_FULL_SCALE)),
+            )
+            for sample in data
+        ]
+        # END marks this as the final block; the DG952 also accepts CON for
+        # chunked transfers, which this driver has no need of at 16384 points.
+        self._generator.write_binary(
+            f"{self._src}:DATA:DAC16 VOLATILE,END,", codes
+        )
 
     def get_arbitrary_points(self) -> int:
         """Return the number of points in volatile memory.
@@ -572,9 +606,10 @@ class Channel:
                 modulating frequency come from the rear-panel input and the
                 internal settings are ignored.
 
-        Does not switch the modulation on; call :meth:`set_modulation` for that.
+        Switches modulation on as part of configuring it: the DG952 will not
+        accept the depth while modulation is off.
         """
-        self.set_modulation_type("AM")
+        self._begin_modulation("AM")
         self._write(f"{self._src}:MOD:AM:SOUR {self._modulation_source(source)}")
         self._write(f"{self._src}:MOD:AM {format_number(depth_pct)}")
         self._write(
@@ -603,7 +638,7 @@ class Channel:
             modulating_shape: Shape of the internal modulating waveform.
             source: ``internal`` or ``external``.
         """
-        self.set_modulation_type("FM")
+        self._begin_modulation("FM")
         self._write(f"{self._src}:MOD:FM:SOUR {self._modulation_source(source)}")
         self._write(f"{self._src}:MOD:FM {format_number(deviation_hz)}")
         self._write(
@@ -631,7 +666,7 @@ class Channel:
             modulating_shape: Shape of the internal modulating waveform.
             source: ``internal`` or ``external``.
         """
-        self.set_modulation_type("PM")
+        self._begin_modulation("PM")
         self._write(f"{self._src}:MOD:PM:SOUR {self._modulation_source(source)}")
         self._write(f"{self._src}:MOD:PM {format_number(deviation_deg)}")
         self._write(
@@ -659,10 +694,21 @@ class Channel:
                 source is external.
             source: ``internal`` or ``external``.
         """
-        self.set_modulation_type("FSK")
+        self._begin_modulation("FSK")
         self._write(f"{self._src}:MOD:FSK:SOUR {self._modulation_source(source)}")
         self._write(f"{self._src}:MOD:FSK {format_number(hop_frequency_hz)}")
         self._write(f"{self._src}:MOD:FSK:RATE {format_number(rate_hz)}")
+
+    def _begin_modulation(self, mod_type: str) -> None:
+        """Select a modulation type and switch modulation on.
+
+        The DG952 rejects a modulation parameter with -220 while modulation is
+        off, so the subsystem has to be running before depth, deviation or rate
+        can be written. That makes enabling it part of configuring it rather
+        than a separate step the caller could sensibly defer.
+        """
+        self.set_modulation_type(mod_type)
+        self.set_modulation(True)
 
     @staticmethod
     def _modulation_source(source: str) -> str:
@@ -738,11 +784,16 @@ class Channel:
         self._write(f"{self._src}:SWE:TRIG:SOUR {self._trigger_source(source)}")
 
     def trigger_sweep(self) -> None:
-        """Issue a manual sweep trigger. ``[:SOURce<n>]:SWEep:TRIGger[:IMMediate]``.
+        """Issue a manual sweep trigger. ``:TRIGger<n>[:IMMediate]``.
 
         Only has an effect when the trigger source is ``manual``.
+
+        Note the asymmetry with :meth:`trigger_burst`: the DG952 rejects
+        ``:SOURce<n>:SWEep:TRIGger`` even with a manual source armed, though it
+        accepts ``:SOURce<n>:SWEep:TRIGger:SOURce`` for selecting that source.
+        The trigger *action* lives at the top level, on ``:TRIGger<n>``.
         """
-        self._write(f"{self._src}:SWE:TRIG")
+        self._write(f":TRIG{self._channel}")
 
     # ------------------------------------------------------------------ burst
 
@@ -775,10 +826,11 @@ class Channel:
         Does not start the burst; call :meth:`set_burst` for that.
 
         ``phase_deg`` is only sent when given, so this method never disturbs a
-        phase set earlier by ``:APPLy`` or :meth:`set_phase_deg`. Whether the
-        DG952 implements ``:BURSt:PHASe`` separately from ``:PHASe`` is
-        unconfirmed — it is documented for the DG900 *Pro* series, but the
-        DG900 burst menu has no start-phase item. See ``scripts/probe_scpi.py``.
+        phase set earlier by ``:APPLy`` or :meth:`set_phase_deg`. A DG952
+        running firmware 00.02.06 accepts ``:BURSt:PHASe``, so it is not the
+        DG900 *Pro* extension it was once thought to be; whether it is distinct
+        from ``:PHASe`` in effect, rather than merely accepted, has not been
+        measured on a scope.
 
         Raises:
             ValueError: If the mode is not recognised.
@@ -815,8 +867,9 @@ class Channel:
     def set_burst_phase_deg(self, phase_deg: float) -> None:
         """Set the burst start phase. ``[:SOURce<n>]:BURSt:PHASe``.
 
-        Documented for the DG900 Pro series (-360 to 360 degrees). Not confirmed
-        on the DG952; check with ``scripts/probe_scpi.py`` before relying on it.
+        Accepted by a DG952 on firmware 00.02.06 (range -360 to 360 degrees per
+        the DG900 Pro guide). Accepted is not the same as effective: whether the
+        burst actually starts at this phase has not been checked on a scope.
         """
         self._write(f"{self._src}:BURS:PHAS {format_number(phase_deg)}")
 
@@ -835,7 +888,9 @@ class Channel:
     def trigger_burst(self) -> None:
         """Issue a manual burst trigger. ``[:SOURce<n>]:BURSt:TRIGger[:IMMediate]``.
 
-        Only has an effect when the trigger source is ``manual``.
+        Only has an effect when the trigger source is ``manual``; the DG952
+        rejects it otherwise. Unlike the sweep, burst does accept its own
+        ``:BURSt:TRIGger`` form once armed.
         """
         self._write(f"{self._src}:BURS:TRIG")
 
@@ -972,6 +1027,31 @@ class RigolDG952:
             resource.write(command)
         except pyvisa.VisaIOError as exc:
             raise RigolDG952Error(f"Failed writing {command!r}: {exc}") from exc
+
+    def write_binary(
+        self, command: str, values: Sequence[int], datatype: str = "H"
+    ) -> None:
+        """Send a command followed by an IEEE 488.2 definite-length block.
+
+        Args:
+            command: Command header, ending where the block begins, e.g.
+                ``":SOUR1:DATA:DAC16 VOLATILE,END,"``.
+            values: Integers to pack into the block.
+            datatype: :mod:`struct` code for each value. ``"H"`` is unsigned
+                16-bit, which is what the DG952's DAC16 upload takes.
+
+        Raises:
+            RigolDG952Error: If the session is closed or the write fails.
+        """
+        resource = self._require_open()
+        try:
+            resource.write_binary_values(
+                command, list(values), datatype=datatype, is_big_endian=False
+            )
+        except pyvisa.VisaIOError as exc:
+            raise RigolDG952Error(
+                f"Failed writing {len(values)} binary values to {command!r}: {exc}"
+            ) from exc
 
     def query(self, command: str) -> str:
         """Send a query and return the stripped response.

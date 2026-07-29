@@ -21,6 +21,12 @@ pip install -e ".[dev]" --break-system-packages
 Requires Python 3.11+ and a VISA backend. On bench1 that is the NI-VISA install;
 pass `visa_library="@py"` to fall back to pyvisa-py.
 
+For the graphical control panel, install the `gui` extra:
+
+```bash
+pip install -e ".[gui]" --break-system-packages   # adds PyQt6
+```
+
 ## Finding the instrument
 
 ```python
@@ -93,7 +99,8 @@ which case they must already lie within -1.0 to +1.0.
 # 80% AM at 100 Hz on a 1 MHz carrier
 dg.ch1.apply_sine(frequency_hz=1e6, amplitude_vpp=1.0)
 dg.ch1.configure_am(depth_pct=80.0, modulating_frequency_hz=100.0)
-dg.ch1.set_modulation(True)
+# configure_am switches modulation on itself — the DG952 will not take the
+# depth otherwise. set_modulation(False) stops it again.
 
 # 1 kHz to 100 kHz logarithmic sweep over 500 ms
 dg.ch2.configure_sweep(
@@ -136,16 +143,17 @@ Burst count is also capped at 500,000 on the internal trigger, against
 to send `0` unconditionally, which silently reset any phase set earlier by
 `apply_ramp` or `set_phase_deg`.
 
-Which phase actually governs burst output on the DG952 is **not settled**. The
-DG900 Pro programming guide documents `:SOURce<n>:BURSt:PHASe` as a separate
-setting from `:SOURce<n>:PHASe`, but the DG900 (non-Pro) user guide's burst
-chapter has no start-phase menu item at all. This repo has no non-Pro
-programming guide to check against. Run `scripts/probe_scpi.py` against the
-instrument to find out which commands it actually accepts.
+A DG952 on firmware 00.02.06 **accepts** `:SOURce<n>:BURSt:PHASe`, so it is not
+the DG900 Pro extension it was once assumed to be. It accepts `:SOURce<n>:PHASe`
+too. Which one actually governs the burst start phase is still unsettled —
+accepting a command is not the same as acting on it, and that needs a scope to
+answer, not the error queue.
 
-`configure_*` methods set parameters but do not switch the mode on — call
-`set_modulation`, `set_sweep` or `set_burst` for that. Also available:
-`configure_fm`, `configure_pm`, `configure_fsk`.
+`configure_sweep` and `configure_burst` set parameters without starting the
+mode — call `set_sweep` or `set_burst` for that. The modulation ones are the
+exception: `configure_am`, `configure_fm`, `configure_pm` and `configure_fsk`
+switch modulation **on** as part of configuring, because the DG952 rejects a
+depth or deviation while modulation is off.
 
 ### Error handling
 
@@ -189,12 +197,56 @@ print(dg.query(":SOUR1:APPL?"))
 
 Every method's docstring names the SCPI command it sends.
 
+## Graphical control panel
+
+```bash
+rigol-dg952-gui                                      # pick the resource in the window
+rigol-dg952-gui -r USB0::0x1AB1::0x0643::DG9A2::INSTR # connect on startup
+rigol-dg952-gui --simulate                            # no hardware needed
+```
+
+Two channel panels side by side, each with tabs for waveform, modulation,
+sweep, burst and arbitrary upload. Everything it does goes through the driver
+above — the GUI contains no SCPI strings of its own, and its shape, burst-mode
+and trigger menus are generated from the same tables in `utils.py` the driver
+validates against, so the two cannot drift apart.
+
+Worth knowing:
+
+- **All instrument I/O runs on a worker thread.** PyVISA blocks, so doing it on
+  the event loop would freeze the window on every edit. Widgets queue commands
+  and the worker replies with state snapshots.
+- **It polls once a second** and merges each reading into the panel, so the
+  "Reported by instrument" box shows what the generator actually has, not what
+  you typed. Turn polling off if something else is sharing the link.
+- **Out-of-range values are flagged before you send them, and caught after.**
+  The entry turns red when a value exceeds the documented limit for the current
+  shape, and the error queue is drained after every command — the DG952 clips
+  silently, so this is the only way a rejected setting shows up.
+- **Only the parameters that apply are shown.** Duty cycle for square,
+  symmetry for ramp, width and edge time for pulse; noise and DC lose frequency
+  and phase entirely.
+- **Impossible combinations cannot be selected.** Gated burst offers only the
+  external trigger, and infinite burst cannot free-run, per Table 2-3 of the
+  User's Guide.
+- **Outputs go off when you disconnect or close the window**, and it asks first
+  if an output is still live.
+
+`--simulate` runs an in-process fake DG952 that stores state, honours the
+per-shape frequency ceiling and queues an error when it clamps. It sits at the
+VISA-resource boundary, so commands travel through the real driver code — handy
+for trying a sequence out before touching hardware.
+
 ## Tests
 
 ```bash
 pytest                  # unit tests, VISA mocked out
 pytest --hw             # adds a smoke test against real hardware
 ```
+
+The GUI tests run headless (`QT_QPA_PLATFORM=offscreen`, set in `conftest.py`)
+and drive the widgets against the simulator, so a control's effect is checked
+all the way down to the SCPI the instrument would receive.
 
 The hardware test reads the instrument address from `DG952_RESOURCE` and skips
 if it is unset. Unit tests mock at the `pyvisa.ResourceManager` boundary and
@@ -210,19 +262,65 @@ this was built in. The command strings follow DG900 conventions and the unit
 tests pin them down exactly, but they have not been checked against the official
 document or against hardware.
 
+### What a real DG952 has confirmed
+
+Probed against `DG9A252400191`, firmware `00.02.06.00.01`, over three rounds.
+Most of the driver came back clean:
+
+| Command | Verdict |
+|---|---|
+| `:OUTPut<n>:IMPedance` (and `:LOAD`) | both accepted |
+| `:SOURce<n>:FUNCtion USER` | accepted; `ARB` is rejected, so `USER` is right |
+| `:SOURce<n>:PHASe:INITiate` (and `:SYNChronise`) | both accepted |
+| `:SOURce<n>:PULSe:WIDTh`, `:DCYCle`, `:TRANsition:LEADing` | accepted, with a pulse selected |
+| `:SOURce<n>:FUNCtion:SQUare:DCYCle` | accepted; the `FUNCtion` leaf is required |
+| `:SOURce<n>:FUNCtion:RAMP:SYMMetry` | accepted; the `FUNCtion` leaf is required |
+| `:SOURce<n>:BURSt:PHASe` | accepted — not the Pro-only extension it was assumed to be |
+| `:SOURce<n>:BURSt:MODE INF` | accepted; `:NCYCles INF` is not |
+| `:SOURce<n>:BURSt:TRIGger` | accepted, but only with a manual source armed |
+| every readback the control panel polls | accepted |
+
+Three needed the driver changed:
+
+| Finding | Consequence |
+|---|---|
+| `:SOURce<n>:DATA VOLATILE,…` rejected in **every** ASCII form; `:SOURce<n>:DATA:DAC16 VOLATILE,END,<block>` accepted | `upload_arbitrary` now sends a binary block of 16-bit DAC codes |
+| `:SOURce<n>:SWEep:TRIGger` rejected even with a manual source armed; `:TRIGger<n>` accepted | `trigger_sweep` sends `:TRIGger<n>`. Burst is not symmetric — its own `:BURSt:TRIGger` does work |
+| Modulation parameters rejected with `-220` while modulation is off | `configure_am`/`fm`/`pm`/`fsk` now switch modulation on before writing parameters |
+
+Two things remain genuinely open:
+
+* **The DAC full-scale code.** `ARB_DAC_FULL_SCALE` is 16383, matching the
+  DG900's 14-bit vertical resolution, but the instrument accepted codes up to
+  65535 without complaint — which proves nothing, since it reports no error for
+  a code it silently masks. The error queue cannot see a waveform come out at
+  the wrong height; only a scope can. If an uploaded waveform is a quarter of
+  the amplitude it should be, that constant is why.
+* **`:SOURce<n>:DATA:POINts?` times out**, so `get_arbitrary_points` does not
+  work on this model and the panel leaves that field blank.
+
+Method note: the first run reported the pulse commands as failures. They were
+not — that run had left the channel in `USER` shape, and pulse commands are
+only valid while a pulse is selected. Probe groups now carry their own setup,
+and failures are classified by error code, since `-113`/`-110` (unknown header,
+wrong spelling) and `-220`/`-221` (header fine, wrong value or state) mean
+opposite things. Three of the four driver bugs found here were originally
+masked as the other kind.
+
+### Still to verify
+
 Worth spot-checking against your copy of the guide before trusting on the bench,
 roughly in order of how much they vary between Rigol series:
 
-- `:SOURce<n>:DATA VOLATILE,<values>` — arbitrary waveform upload. Some Rigol
-  series use `:TRACe:DATA` or a `DATA:DAC` binary form instead.
+- **`ARB_DAC_FULL_SCALE`** — needs a scope, not the error queue. See above.
+- **Whether `:BURSt:PHASe` and `:PHASe` differ in effect** — both are accepted,
+  but which governs the burst start phase is a scope question too.
 - `:SOURce<n>:APPLy:DC 1,1,<offset>` — the placeholder frequency and amplitude
-  fields.
-- `:SOURce<n>:PHASe:INITiate` — phase alignment; also appears as
-  `:PHASe:SYNChronise` on some models.
-- `:SOURce<n>:MOD:*` — the modulation tree, particularly whether depth and
-  deviation take the bare `:MOD:AM` / `:MOD:FM` form or a `[:DEPTh]` /
-  `[:DEViation]` leaf.
-- `:SOURce<n>:SWEep:HTIMe:STARt` / `:STOP` — hold-time leaf names.
+  fields are accepted, but that they are *ignored* is assumed, not checked.
+- `:SOURce<n>:SWEep:HTIMe:STARt` / `:STOP` — hold-time leaf names, never probed.
+- `:SOURce<n>:MOD:FM`/`:PM`/`:FSKey` parameters — only the AM branch has been
+  probed. The others share its shape, so they are likely fine, and likely is
+  not verified.
 
 If any differ, the fix is a one-line change in `src/rigol_dg952/driver.py` plus
 the matching assertion in `tests/test_driver.py`.
@@ -233,8 +331,20 @@ the matching assertion in `tests/test_driver.py`.
 src/rigol_dg952/
 ├── __init__.py     public API
 ├── driver.py       RigolDG952 and Channel
-└── utils.py        SCPI formatting and response parsing
+├── utils.py        SCPI formatting and response parsing
+└── gui/
+    ├── app.py        main window and entry point
+    ├── worker.py     worker thread and its GUI-thread handle
+    ├── models.py     channel state, Qt-free
+    ├── simulator.py  in-process fake DG952
+    ├── waveforms.py  arbitrary waveform generation and file loading
+    └── widgets/      connection bar, channel panel, per-feature tabs
 tests/
-├── conftest.py     --hw flag, mocked VISA fixtures
-└── test_driver.py
+├── conftest.py            --hw flag, mocked VISA fixtures, headless Qt
+├── test_driver.py
+├── test_simulator.py      the fake instrument, driven through the driver
+├── test_gui_models.py     state reads
+├── test_gui_waveforms.py  sample generation and file parsing
+├── test_gui_widgets.py    controls, against the simulator
+└── test_gui_worker.py     threading, and the assembled window
 ```
