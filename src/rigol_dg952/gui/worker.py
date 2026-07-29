@@ -22,7 +22,7 @@ from typing import Callable
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 
 from ..driver import RigolDG952, RigolDG952Error
-from .models import ChannelState, read_channel_fast, read_channel_full
+from .models import ChannelReader, ChannelState
 from .simulator import SIMULATED_RESOURCE, SimulatedDG952
 
 #: How often to re-read the instrument, in milliseconds. Re-armed after each
@@ -52,6 +52,9 @@ class InstrumentWorker(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._generator: RigolDG952 | None = None
+        #: One per channel, so a query this instrument rejects is asked for
+        #: once rather than on every poll. Reset on each new connection.
+        self._readers: dict[int, ChannelReader] = {}
         self._timer: QTimer | None = None
         self._polling = True
         self._check_errors = True
@@ -87,6 +90,7 @@ class InstrumentWorker(QObject):
             return
 
         self._generator = generator
+        self._readers = {number: ChannelReader() for number in (1, 2)}
         name = SIMULATED_RESOURCE if simulated else resource
         self.logged.emit(f"Connected to {identity}")
         self.connected.emit(name, identity, simulated)
@@ -170,10 +174,13 @@ class InstrumentWorker(QObject):
         """Read the instrument now and emit a state for each channel."""
         if self._generator is None:
             return
-        read = read_channel_full if full else read_channel_fast
         try:
             for channel in self._generator.channels:
-                self.channel_read.emit(read(channel))
+                reader = self._readers[channel.number]
+                state, notes = reader.read(channel, full=full)
+                self.channel_read.emit(state)
+                for note in notes:
+                    self.instrument_error.emit(note)
         except (RigolDG952Error, ValueError, OSError) as exc:
             self.failed.emit("Refresh", str(exc))
             return

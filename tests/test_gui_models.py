@@ -2,7 +2,9 @@
 
 import pytest
 
+from rigol_dg952.driver import RigolDG952Error
 from rigol_dg952.gui.models import (
+    ChannelReader,
     ChannelState,
     frequency_limit_hz,
     read_channel_fast,
@@ -125,6 +127,92 @@ def test_read_channel_full_handles_pulse(sim):
     sim.ch1.set_pulse_width_s(1e-6)
     state = read_channel_full(sim.ch1)
     assert state.pulse_width_s == 1e-6
+
+
+def _make_unsupported(channel, method, calls):
+    """Replace a Channel getter with one that times out, as a rejected SCPI does."""
+
+    def refuse():
+        calls.append(method)
+        raise RigolDG952Error(
+            "Failed querying '...': VI_ERROR_TMO (-1073807339): Timeout expired"
+        )
+
+    setattr(channel, method, refuse)
+
+
+def test_an_unanswered_query_does_not_take_the_whole_read_down(sim):
+    """A command this instrument does not know must not blank the panel."""
+    calls = []
+    _make_unsupported(sim.ch1, "get_modulation_type", calls)
+
+    state, notes = ChannelReader().read(sim.ch1, full=True)
+
+    assert state.modulation_type is None
+    # Everything either side of the failure still arrived.
+    assert state.frequency_hz == 1000.0
+    assert state.load_ohm == 50.0
+    assert state.arbitrary_points == 0
+    assert len(notes) == 1
+    assert ":MOD:TYPe?" in notes[0]
+
+
+def test_an_unanswered_query_is_only_attempted_once(sim):
+    """Each retry costs a full VISA timeout, so retrying would stall the poll."""
+    calls = []
+    _make_unsupported(sim.ch1, "get_modulation_type", calls)
+    reader = ChannelReader()
+
+    for _ in range(4):
+        _, notes = reader.read(sim.ch1, full=True)
+
+    assert calls == ["get_modulation_type"]
+    # And the explanation is given once, not on every poll.
+    assert notes == []
+
+
+def test_each_channel_learns_independently(sim):
+    calls = []
+    _make_unsupported(sim.ch1, "get_modulation_type", calls)
+    reader_one, reader_two = ChannelReader(), ChannelReader()
+
+    reader_one.read(sim.ch1, full=True)
+    state_two, notes_two = reader_two.read(sim.ch2, full=True)
+
+    assert "get_modulation_type" in reader_one.unsupported
+    assert reader_two.unsupported == set()
+    assert state_two.modulation_type == "AM"
+    assert notes_two == []
+
+
+def test_a_polled_query_can_also_be_retired(sim):
+    """The modulation state flag is polled every second; it must degrade too."""
+    calls = []
+    _make_unsupported(sim.ch1, "get_modulation", calls)
+    reader = ChannelReader()
+
+    state, notes = reader.read(sim.ch1)
+    assert state.modulation is None
+    assert state.sweep is False  # The reads after it still ran.
+    assert len(notes) == 1
+
+    reader.read(sim.ch1)
+    assert calls == ["get_modulation"]
+
+
+def test_a_failing_core_read_is_still_raised(sim):
+    """:APPLy? is what the panel is built on, so its failure is a real fault."""
+    calls = []
+    _make_unsupported(sim.ch1, "get_applied", calls)
+    with pytest.raises(RigolDG952Error):
+        ChannelReader().read(sim.ch1)
+
+
+def test_a_failing_output_read_is_still_raised(sim):
+    calls = []
+    _make_unsupported(sim.ch1, "get_output", calls)
+    with pytest.raises(RigolDG952Error):
+        ChannelReader().read(sim.ch1)
 
 
 def test_read_channel_survives_shapes_with_no_frequency(sim):

@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from rigol_dg952.driver import RigolDG952Error  # noqa: E402
 from rigol_dg952.gui.app import MainWindow, build_parser  # noqa: E402
 from rigol_dg952.gui.models import ChannelState  # noqa: E402
 from rigol_dg952.gui.worker import InstrumentClient  # noqa: E402
@@ -209,6 +210,41 @@ def test_clipped_settings_surface_from_the_error_queue(connected_client, qtbot):
     ) as blocker:
         connected_client.execute("over-range frequency", over_range)
     assert "-222" in blocker.args[0]
+
+
+def test_an_unsupported_query_does_not_stop_the_poll(connected_client, qtbot):
+    """A SCPI spelling this instrument rejects must degrade, not break the panel."""
+    generator = connected_client.worker._generator
+
+    def refuse():
+        raise RigolDG952Error("VI_ERROR_TMO (-1073807339): Timeout expired")
+
+    generator.ch1.get_modulation_type = refuse
+
+    notes = []
+    connected_client.instrument_error.connect(notes.append)
+    states = []
+    connected_client.channel_read.connect(states.append)
+
+    connected_client.refresh(True)
+
+    qtbot.waitUntil(lambda: any(":MOD:TYPe?" in note for note in notes), timeout=TIMEOUT_MS)
+    # The rest of the channel still came through, and polling carries on.
+    assert any(state.number == 1 and state.frequency_hz for state in states)
+    before = len(states)
+    qtbot.waitUntil(lambda: len(states) > before + 1, timeout=TIMEOUT_MS)
+
+
+def test_reconnecting_forgets_what_was_unsupported(connected_client, qtbot):
+    """A different instrument, or a firmware update, deserves a fresh try."""
+    connected_client.worker._readers[1].unsupported.add("get_modulation_type")
+
+    with qtbot.waitSignal(connected_client.disconnected, timeout=TIMEOUT_MS):
+        connected_client.close(outputs_off=False)
+    with qtbot.waitSignal(connected_client.connected, timeout=TIMEOUT_MS):
+        connected_client.open("", 5.0, "", simulated=True)
+
+    assert connected_client.worker._readers[1].unsupported == set()
 
 
 def test_busy_is_signalled_around_a_command(connected_client, qtbot):

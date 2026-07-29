@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from ..driver import Channel
+from ..driver import Channel, RigolDG952Error
 
 #: Shapes offered in the GUI, in menu order. A subset of :data:`utils.SHAPES`:
 #: the aliases (``arbitrary``) and the shapes with no parameter form of their
@@ -132,6 +132,120 @@ class InstrumentState:
     )
 
 
+#: Readbacks polled continuously, as (state field, Channel method, the SCPI it
+#: sends). ``:APPLy?`` and the output state are handled separately: they are
+#: the two the panel cannot work without.
+OPTIONAL_POLLED_READS = (
+    ("modulation", "get_modulation", "[:SOURce<n>]:MOD?"),
+    ("sweep", "get_sweep", "[:SOURce<n>]:SWEep:STATe?"),
+    ("burst", "get_burst", "[:SOURce<n>]:BURSt:STATe?"),
+)
+
+#: Readbacks fetched only on a full refresh.
+OPTIONAL_FULL_READS = (
+    ("voltage_unit", "get_voltage_unit", "[:SOURce<n>]:VOLTage:UNIT?"),
+    ("load_ohm", "get_load_ohm", ":OUTPut<n>:IMPedance?"),
+    ("polarity", "get_polarity", ":OUTPut<n>:POLarity?"),
+    ("sync", "get_sync", ":OUTPut<n>:SYNC?"),
+    ("modulation_type", "get_modulation_type", "[:SOURce<n>]:MOD:TYPe?"),
+    ("arbitrary_points", "get_arbitrary_points", "[:SOURce<n>]:DATA:POINts?"),
+)
+
+#: The one extra readback each shape needs, keyed by shape.
+SHAPE_READS = {
+    "square": (
+        "duty_pct",
+        "get_square_duty_cycle_pct",
+        "[:SOURce<n>]:FUNCtion:SQUare:DCYCle?",
+    ),
+    "ramp": (
+        "symmetry_pct",
+        "get_ramp_symmetry_pct",
+        "[:SOURce<n>]:FUNCtion:RAMP:SYMMetry?",
+    ),
+    "pulse": ("pulse_width_s", "get_pulse_width_s", "[:SOURce<n>]:PULSe:WIDTh?"),
+}
+
+
+class ChannelReader:
+    """Reads a channel, learning which queries this instrument will not answer.
+
+    This driver's command set has not been checked against the DG952
+    programming guide (see the README), and a command the instrument does not
+    recognise produces no response at all -- so the query times out rather than
+    returning an error. One such query must not take the whole refresh down
+    with it, and must not be retried on every poll: each timeout costs a full
+    VISA timeout, which would make the panel unusable.
+
+    So every optional readback is attempted individually, and one that fails is
+    dropped for the rest of the session. Its field stays blank and the reason is
+    reported once.
+    """
+
+    def __init__(self) -> None:
+        #: Method names this instrument has rejected.
+        self.unsupported: set[str] = set()
+
+    def read(self, channel: Channel, full: bool = False) -> tuple[ChannelState, list[str]]:
+        """Read a channel.
+
+        Args:
+            channel: The channel to interrogate.
+            full: Also read the settings left out of the continuous poll.
+
+        Returns:
+            ``(state, notes)``. Notes describe queries newly found unsupported,
+            and are empty on every subsequent read.
+
+        Raises:
+            RigolDG952Error: If ``:APPLy?`` or the output state fails. Those two
+                are what the panel is built on, so a failure there is a real
+                connection problem rather than a dialect mismatch.
+        """
+        applied = channel.get_applied()
+        state = ChannelState(
+            number=channel.number,
+            shape=shape_from_mnemonic(str(applied["shape"])),
+            frequency_hz=applied["frequency_hz"],  # type: ignore[arg-type]
+            amplitude_vpp=applied["amplitude_vpp"],  # type: ignore[arg-type]
+            offset_v=applied["offset_v"],  # type: ignore[arg-type]
+            phase_deg=applied["phase_deg"],  # type: ignore[arg-type]
+            output=channel.get_output(),
+        )
+
+        reads = list(OPTIONAL_POLLED_READS)
+        if full:
+            reads += list(OPTIONAL_FULL_READS)
+            shape_read = SHAPE_READS.get(state.shape or "")
+            if shape_read is not None:
+                reads.append(shape_read)
+
+        notes: list[str] = []
+        for name, method, command in reads:
+            value, note = self._try_read(channel, method, command)
+            if note is not None:
+                notes.append(note)
+            if value is not None:
+                state = state.merged(**{name: value})
+        return state, notes
+
+    def _try_read(
+        self, channel: Channel, method: str, command: str
+    ) -> tuple[object | None, str | None]:
+        """Attempt one optional readback, retiring it if the instrument balks."""
+        if method in self.unsupported:
+            return None, None
+        try:
+            return getattr(channel, method)(), None
+        except (RigolDG952Error, ValueError) as exc:
+            self.unsupported.add(method)
+            return None, (
+                f"CH{channel.number}: {command} was not answered, so that field "
+                f"will stay blank ({exc}). This driver's command set is "
+                f"unverified -- see scripts/probe_scpi.py."
+            )
+
+
 def read_channel_fast(channel: Channel) -> ChannelState:
     """Read the settings worth polling continuously.
 
@@ -139,25 +253,10 @@ def read_channel_fast(channel: Channel) -> ChannelState:
     round trip, so a fast poll costs five queries per channel rather than
     twenty. Everything else is left ``None`` for :func:`read_channel_full`.
 
-    Args:
-        channel: The channel to interrogate.
-
-    Returns:
-        A partially populated :class:`ChannelState`.
+    A convenience wrapper around :class:`ChannelReader` that keeps no memory of
+    unsupported commands; the GUI uses a long-lived reader instead.
     """
-    applied = channel.get_applied()
-    return ChannelState(
-        number=channel.number,
-        shape=shape_from_mnemonic(str(applied["shape"])),
-        frequency_hz=applied["frequency_hz"],  # type: ignore[arg-type]
-        amplitude_vpp=applied["amplitude_vpp"],  # type: ignore[arg-type]
-        offset_v=applied["offset_v"],  # type: ignore[arg-type]
-        phase_deg=applied["phase_deg"],  # type: ignore[arg-type]
-        output=channel.get_output(),
-        modulation=channel.get_modulation(),
-        sweep=channel.get_sweep(),
-        burst=channel.get_burst(),
-    )
+    return ChannelReader().read(channel, full=False)[0]
 
 
 def read_channel_full(channel: Channel) -> ChannelState:
@@ -166,26 +265,5 @@ def read_channel_full(channel: Channel) -> ChannelState:
     Shape-specific queries are skipped when they do not apply, because the
     generator rejects (and so times out on) a duty-cycle query while a sine is
     selected on some firmware revisions.
-
-    Args:
-        channel: The channel to interrogate.
-
-    Returns:
-        A fully populated :class:`ChannelState`.
     """
-    state = read_channel_fast(channel)
-    state = state.merged(
-        voltage_unit=channel.get_voltage_unit(),
-        load_ohm=channel.get_load_ohm(),
-        polarity=channel.get_polarity(),
-        sync=channel.get_sync(),
-        modulation_type=channel.get_modulation_type(),
-        arbitrary_points=channel.get_arbitrary_points(),
-    )
-    if state.shape == "square":
-        state = state.merged(duty_pct=channel.get_square_duty_cycle_pct())
-    elif state.shape == "ramp":
-        state = state.merged(symmetry_pct=channel.get_ramp_symmetry_pct())
-    elif state.shape == "pulse":
-        state = state.merged(pulse_width_s=channel.get_pulse_width_s())
-    return state
+    return ChannelReader().read(channel, full=True)[0]
