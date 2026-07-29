@@ -45,6 +45,15 @@ BURST_MODES = {
     "infinity": "INF",
 }
 
+#: Trigger sources each burst type can run from, per Table 2-3 of the DG900
+#: User's Guide ("Relations among Burst type, Trigger Source, and Carrier
+#: Waveforms"). Gated burst is external-only; infinite burst cannot free-run.
+BURST_TRIGGER_SOURCES = {
+    "triggered": frozenset({"INT", "EXT", "MAN"}),
+    "infinity": frozenset({"EXT", "MAN"}),
+    "gated": frozenset({"EXT"}),
+}
+
 #: Modulation types accepted by ``:SOURce<n>:MOD:TYPe``.
 MODULATION_TYPES = ("AM", "FM", "PM", "ASK", "FSK", "PSK", "PWM")
 

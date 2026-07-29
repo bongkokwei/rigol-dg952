@@ -313,14 +313,26 @@ def test_sweep_state_and_trigger(dg):
 
 
 def test_configure_burst_sequence(dg):
-    dg.ch1.configure_burst(cycles=5, period_s=0.01, trigger_source="manual")
+    dg.ch1.configure_burst(
+        cycles=5, period_s=0.01, phase_deg=180, trigger_source="manual"
+    )
     assert all_writes(dg) == [
         ":SOUR1:BURS:MODE TRIG",
         ":SOUR1:BURS:NCYC 5",
-        ":SOUR1:BURS:PHAS 0",
+        ":SOUR1:BURS:PHAS 180",
         ":SOUR1:BURS:TRIG:SOUR MAN",
         ":SOUR1:BURS:INT:PER 0.01",
     ]
+
+
+def test_configure_burst_leaves_phase_alone_when_not_given(dg):
+    dg.ch1.configure_burst(cycles=5)
+    assert not any("BURS:PHAS" in write for write in all_writes(dg))
+
+
+def test_set_burst_phase(dg):
+    dg.ch1.set_burst_phase_deg(180)
+    assert all_writes(dg) == [":SOUR1:BURS:PHAS 180"]
 
 
 def test_configure_burst_omits_period_when_not_given(dg):
@@ -331,6 +343,37 @@ def test_configure_burst_omits_period_when_not_given(dg):
 def test_burst_mode_validated(dg):
     with pytest.raises(ValueError, match="Burst mode must be"):
         dg.ch1.configure_burst(cycles=1, mode="continuous")
+
+
+def test_gated_burst_rejects_manual_trigger(dg):
+    with pytest.raises(ValueError, match="cannot be driven by"):
+        dg.ch1.configure_burst(cycles=1, mode="gated", trigger_source="manual")
+
+
+def test_infinite_burst_rejects_internal_trigger(dg):
+    with pytest.raises(ValueError, match="cannot be driven by"):
+        dg.ch1.configure_burst(cycles=1, mode="infinity", trigger_source="internal")
+
+
+def test_gated_burst_accepts_external_trigger(dg):
+    dg.ch1.configure_burst(cycles=1, mode="gated", trigger_source="external")
+    assert ":SOUR1:BURS:MODE GAT" in all_writes(dg)
+
+
+def test_burst_count_limited_by_internal_trigger(dg):
+    with pytest.raises(ValueError, match="1 to 500,000"):
+        dg.ch1.configure_burst(cycles=600_000, trigger_source="internal")
+    dg.ch1.configure_burst(cycles=600_000, trigger_source="manual")
+
+
+def test_ramp_symmetry_validated(dg):
+    with pytest.raises(ValueError, match="0 to 100 percent"):
+        dg.ch1.set_ramp_symmetry_pct(120)
+
+
+def test_square_duty_cycle_validated(dg):
+    with pytest.raises(ValueError, match="0.01 to 99.99 percent"):
+        dg.ch1.set_square_duty_cycle_pct(0)
 
 
 def test_trigger_source_validated(dg):

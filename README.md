@@ -110,6 +110,39 @@ dg.ch1.set_burst(True)
 dg.ch1.trigger_burst()
 ```
 
+#### Frequency ceilings differ by shape
+
+The 50 MHz on the box is the *sine* limit. Per the DG900 User's Guide (2-4), the
+DG952's other shapes stop much earlier:
+
+| Sine | Square | Ramp | Pulse |
+|---|---|---|---|
+| 50 MHz | 15 MHz | **1.5 MHz** | 15 MHz |
+
+Ask for more and the instrument silently clamps to the ceiling rather than
+erroring, so a ramp requested at 2 MHz comes out at 1.5 MHz.
+
+#### Burst type constrains the trigger source
+
+Table 2-3 of the User's Guide: gated burst runs from an **external** trigger
+only, and infinite burst from **external or manual** — neither can free-run on
+the internal trigger. `configure_burst` rejects the impossible combinations.
+Burst count is also capped at 500,000 on the internal trigger, against
+1,000,000 on external or manual.
+
+#### Burst and start phase
+
+`configure_burst` only sends `:BURSt:PHASe` when you pass `phase_deg`. It used
+to send `0` unconditionally, which silently reset any phase set earlier by
+`apply_ramp` or `set_phase_deg`.
+
+Which phase actually governs burst output on the DG952 is **not settled**. The
+DG900 Pro programming guide documents `:SOURce<n>:BURSt:PHASe` as a separate
+setting from `:SOURce<n>:PHASe`, but the DG900 (non-Pro) user guide's burst
+chapter has no start-phase menu item at all. This repo has no non-Pro
+programming guide to check against. Run `scripts/probe_scpi.py` against the
+instrument to find out which commands it actually accepts.
+
 `configure_*` methods set parameters but do not switch the mode on — call
 `set_modulation`, `set_sweep` or `set_burst` for that. Also available:
 `configure_fm`, `configure_pm`, `configure_fsk`.
@@ -152,7 +185,7 @@ print(dg.query(":SOUR1:APPL?"))
 | Arbitrary | `upload_arbitrary`, `get_arbitrary_points` |
 | Modulation | `set_modulation`/`get_modulation`, `set_modulation_type`/`get_modulation_type`, `configure_am`, `configure_fm`, `configure_pm`, `configure_fsk` |
 | Sweep | `configure_sweep`, `set_sweep`/`get_sweep`, `set_sweep_trigger_source`, `trigger_sweep` |
-| Burst | `configure_burst`, `set_burst`/`get_burst`, `trigger_burst` |
+| Burst | `configure_burst`, `set_burst`/`get_burst`, `set_burst_phase_deg`/`get_burst_phase_deg`, `trigger_burst` |
 
 Every method's docstring names the SCPI command it sends.
 
